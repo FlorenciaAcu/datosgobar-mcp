@@ -104,15 +104,31 @@ const RAIZ = `<!doctype html><html lang="es"><head><meta charset="utf-8">
 <meta name="description" content="Conector MCP para consultar los datos abiertos del Estado argentino (datos.gob.ar) desde Claude, ChatGPT y otros asistentes, con la fuente de cada número.">
 <link rel="canonical" href="https://datos.florenciaux.com/">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="icon" href="/favicon.ico" sizes="32x32"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0b0c;color:#e8e8ea;font:16px/1.6 system-ui,sans-serif}
-main{max-width:34rem;padding:2rem}img{width:56px;height:56px}h1{font-size:1.6rem;line-height:1.25;margin:1rem 0 .5rem}
-code{background:#1c1c1f;padding:.15rem .4rem;border-radius:4px;color:#00e5ff}a{color:#ff4d94}p{color:#b8b8bd}</style></head>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Manrope:wght@300;400;500&family=Space+Grotesk:wght@500&display=swap">
+<style>
+/* Floe Ecosystem, tema oscuro (DESIGN.md de florenciaux): Space Grotesk 500 para títulos y código, Manrope liviana para el resto. */
+:root{--surface:#0a0a0a;--raised:#1a1a1a;--line:#262626;--ink:#fff;--ink-2:#d1d5db;--muted:#9ca3af;--accent:#ff006e;--cyan:#00e5ff}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;display:grid;place-items:center;background:var(--surface);color:var(--ink-2);font:300 16px/1.65 Manrope,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
+main{width:100%;max-width:36rem;padding:2.5rem 1.5rem}
+img{display:block;width:56px;height:56px}
+h1{font-family:'Space Grotesk',system-ui,sans-serif;font-weight:500;color:var(--ink);font-size:26px;line-height:1.1;letter-spacing:-.035em;margin:1.5rem 0 .75rem}
+@media(min-width:768px){h1{font-size:34px}}
+p{margin:0 0 1rem}
+.url{display:block;margin-top:.5rem;padding:.75rem 1rem;background:var(--raised);border:1px solid var(--line);border-radius:8px;font-family:'Space Grotesk',system-ui,sans-serif;font-weight:500;color:var(--cyan);letter-spacing:-.01em;overflow-wrap:anywhere}
+.links{font-weight:400;margin-top:1.5rem}
+a{color:var(--accent);text-underline-offset:4px}
+a:hover{color:var(--ink)}
+a:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius:2px}
+.nota{font-size:14px;font-weight:400;line-height:1.55;color:var(--muted);margin-top:2rem;padding-top:1rem;border-top:1px solid var(--line)}
+</style></head>
 <body><main><img src="/icon.svg" alt="" width="56" height="56">
 <h1>MCP datos.gob.ar</h1>
 <p>Conector para consultar los datos abiertos del Estado argentino desde tu asistente de IA, con la fuente de cada número.</p>
-<p>Dirección del conector: <code>https://datos.florenciaux.com/mcp</code></p>
-<p><a href="${LANDING}">Cómo conectarlo y qué puede hacer</a> · <a href="https://github.com/FlorenciaAcu/datosgobar-mcp">Código en GitHub</a></p>
-<p style="font-size:.85rem">Proyecto independiente, no oficial. Usa los datos de <a href="https://datos.gob.ar/">datos.gob.ar</a>.</p>
+<p>Dirección del conector: <code class="url">https://datos.florenciaux.com/mcp</code></p>
+<p class="links"><a href="${LANDING}">Cómo conectarlo y qué puede hacer</a> · <a href="https://github.com/FlorenciaAcu/datosgobar-mcp">Código en GitHub</a></p>
+<p class="nota">Proyecto independiente, no oficial. Usa los datos de <a href="https://datos.gob.ar/">datos.gob.ar</a>.</p>
 </main></body></html>`;
 
 const ROBOTS = "User-agent: *\nAllow: /\nDisallow: /mcp\n";
