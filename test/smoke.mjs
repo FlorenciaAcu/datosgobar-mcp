@@ -325,6 +325,44 @@ if (nivel?.datos?.length) {
 const nuevos = await call("buscar_datasets", { orden: "creados", limite: 3 }, { lentoTolerable: true });
 if (nuevos !== undefined) check(nuevos?.resultados?.length > 0 && nuevos.resultados.every((r) => r.creado), "buscar_datasets: lista novedades con su fecha de creación");
 
+// ---------- Industrias estratégicas: panorama por sector y datasets destacados ----------
+
+// Cada panorama debe calcular todos sus indicadores (sin "no_disponibles") con datos recientes: si un organismo cambia
+// o deja de publicar un archivo, esta prueba (que corre todos los días contra producción) lo detecta.
+// Los datos anuales (exportaciones mineras por provincia, litio) salen meses después de cerrar el año: por eso minería tolera 20.
+const MAX_MESES = { petroleo_gas: 6, combustibles: 2, mineria: 20, electricidad: 999, telecomunicaciones: 10 };
+const panoramas = {};
+for (const sector of Object.keys(MAX_MESES)) {
+  const p = await call("panorama_sector", { sector });
+  panoramas[sector] = p;
+  check(p?.indicadores?.length > 0 && p.no_disponibles?.length === 0, `panorama_sector ${sector}: calcula todos sus indicadores${p?.no_disponibles?.length ? " (faltan: " + p.no_disponibles.map((n) => n.indicador + ": " + n.motivo).join("; ") + ")" : ""}`);
+  const viejos = (p?.indicadores ?? []).filter((i) => i.meses_de_antiguedad > MAX_MESES[sector]);
+  check(viejos.length === 0, `panorama_sector ${sector}: datos recientes${viejos.length ? " (viejos: " + viejos.map((i) => `${i.indicador} ${i.datos_hasta}`).join("; ") + ")" : ""}`);
+  check((p?.indicadores ?? []).every((i) => i.fuente?.ficha_dataset?.startsWith("https://datos.gob.ar/dataset/") && i.fuente?.descarga), `panorama_sector ${sector}: cada indicador trae ficha y descarga`);
+}
+// Valores con sentido: si una columna cambia de nombre o de unidad, el número se va de rango.
+const ind = (sector, texto) => panoramas[sector]?.indicadores?.find((i) => i.indicador.includes(texto));
+check(ind("petroleo_gas", "Producción de petróleo")?.valor > 50_000 && ind("petroleo_gas", "Producción de petróleo")?.valor < 500_000, "panorama petróleo: producción entre 50 mil y 500 mil m³/día");
+check(ind("petroleo_gas", "no convencional (shale y tight) en la producción de petróleo")?.valor > 30, "panorama petróleo: el no convencional pesa más del 30 %");
+check(ind("mineria", "últimos 12 meses")?.detalle?.some((d) => d.mineral === "Litio"), "panorama minería: el litio aparece entre los minerales exportados");
+check(ind("telecomunicaciones", "cada 100 hogares")?.valor > 30 && ind("telecomunicaciones", "cada 100 hogares")?.valor < 200, "panorama telecomunicaciones: penetración entre 30 y 200 cada 100 hogares");
+const nafta = ind("combustibles", "surtidor")?.detalle?.find((d) => /super/i.test(sinTildes(d.producto)));
+check(nafta?.mediana > 100 && nafta?.estaciones > 100, `panorama combustibles: nafta súper con precio y más de 100 estaciones (${nafta?.estaciones})`);
+
+// Con provincia: filtra y explica lo que no se abre por provincia (sin fallar).
+const neuquen = await call("panorama_sector", { sector: "petroleo_gas", provincia: "Neuquén" });
+const nacional = ind("petroleo_gas", "Producción de petróleo")?.valor;
+check(neuquen?.indicadores?.[0]?.valor > 0 && neuquen.indicadores[0].valor < nacional, "panorama petróleo en Neuquén: menor que el total del país");
+check(neuquen?.no_disponibles?.length > 0 && neuquen.no_disponibles.every((n) => n.motivo), "panorama con provincia: explica qué indicadores no tienen apertura provincial");
+const caba = await call("panorama_sector", { sector: "telecomunicaciones", provincia: "Ciudad Autónoma de Buenos Aires" });
+check(caba?.indicadores?.some((i) => i.indicador.includes("cada 100 hogares")), "panorama telecomunicaciones: 'Ciudad Autónoma de Buenos Aires' encuentra a CABA");
+const inexistente = await call("panorama_sector", { sector: "mineria", provincia: "Narnia" });
+check(inexistente?.indicadores?.length === 0 && inexistente?.no_disponibles?.length > 0, "panorama con una provincia que no existe: no inventa cifras");
+
+// buscar_datasets marca los datasets clave del sector.
+const litio = await call("buscar_datasets", { consulta: "litio exportaciones", limite: 3 }, { lentoTolerable: true });
+if (litio !== undefined) check(litio?.destacados_del_sector?.some((d) => d.id === "comercio-de-minerales-de-argentina-siacam"), "buscar_datasets 'litio': destaca el comercio de minerales del SIACAM");
+
 // ---------- Links de fuente: todos de *.gob.ar y todos abren ----------
 
 const CLAVES_LINK = ["ficha_dataset", "descarga", "descarga_csv"];

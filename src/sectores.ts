@@ -1,0 +1,665 @@
+// Industrias estratégicas: petróleo y gas, combustibles, minería, electricidad y telecomunicaciones.
+// Para cada una, los datasets que más sirven para decidir (aparecen primero en buscar_datasets) y un panorama con las
+// cifras más recientes, calculado en el servidor a partir de archivos chicos y verificados (verificados el 2026-12-19).
+// Si un organismo cambia un archivo, la prueba diaria (test/smoke.mjs) lo detecta: cada panorama se prueba en producción.
+import { fold } from "./csv.js";
+import type { Lectura } from "./archivos.js";
+
+export type SectorId = "petroleo_gas" | "combustibles" | "mineria" | "electricidad" | "telecomunicaciones";
+
+const PORTAL = "https://datos.gob.ar/dataset";
+const ENERGIA = "https://datos.energia.gob.ar/dataset";
+const SESCO = `${ENERGIA}/95579192-0d22-4915-b37c-ffc0b75c45d9/resource`;
+const ENACOM = "https://indicadores.enacom.gob.ar/Files/DatosAbiertos";
+const MECON = "https://www.mecon.gob.ar/dataset";
+
+interface Fuente {
+  organismo: string;
+  dataset: string;
+  url: string;
+}
+
+const F = {
+  petroleoTotal: { organismo: "Secretaría de Energía", dataset: "produccion-de-petroleo-y-gas-tablas-dinamicas", url: `${SESCO}/1b8cf5cb-6981-457d-9893-137ca480b642/download/produccion_de_petroleo_promedio_diaria_total_pais_314.csv` },
+  gasTotal: { organismo: "Secretaría de Energía", dataset: "produccion-de-petroleo-y-gas-tablas-dinamicas", url: `${SESCO}/d99cd1c0-ce63-415b-b3c0-fee28059b4f7/download/produccion_de_gas_promedio_diaria_total_pais_318.csv` },
+  petroleoTipo: { organismo: "Secretaría de Energía", dataset: "produccion-de-petroleo-y-gas-tablas-dinamicas", url: `${SESCO}/3b1bad42-93e9-478f-a948-f891e30b19e2/download/produccion_petroleo_sesco_tight_y_shale_capitulo_iv_total_pais_231.csv` },
+  gasTipo: { organismo: "Secretaría de Energía", dataset: "produccion-de-petroleo-y-gas-tablas-dinamicas", url: `${SESCO}/1a71c0b6-f487-4ae3-a5ac-e414fda730f9/download/produccion_gas_sesco_tight_y_shale_capitulo_iv_total_pais_284.csv` },
+  petroleoEmpresa: { organismo: "Secretaría de Energía", dataset: "produccion-de-petroleo-y-gas-tablas-dinamicas", url: `${SESCO}/7d0daf82-a90c-49ec-beab-998d1c7fa6b2/download/produccion_de_petroleo_promedio_diaria_por_empresa_302.csv` },
+  gasEmpresa: { organismo: "Secretaría de Energía", dataset: "produccion-de-petroleo-y-gas-tablas-dinamicas", url: `${SESCO}/14aba9b5-72de-4d48-adce-4b0d76f4a152/download/produccion_de_gas_promedio_diaria_por_empresa_180.csv` },
+  petroleoProvincia: { organismo: "Secretaría de Energía", dataset: "produccion-de-petroleo-y-gas-tablas-dinamicas", url: `${SESCO}/536ac1ee-5487-4d46-a9fb-7cee01cd315f/download/produccion_de_petroleo_promedio_diaria_por_provincia_299.csv` },
+  gasProvincia: { organismo: "Secretaría de Energía", dataset: "produccion-de-petroleo-y-gas-tablas-dinamicas", url: `${SESCO}/7e25f7c5-2db4-43b8-9f5f-893e2df3df1b/download/produccion_de_gas_promedio_diaria_por_provincia_287.csv` },
+  surtidor: { organismo: "Secretaría de Energía", dataset: "precios-en-surtidor", url: `${ENERGIA}/ae44cdea-0226-4a9d-8821-b32e719de6af/resource/3805dd67-4b26-456f-8d9f-261ccd37bb4a/download/precios_en_surtidor_resolucion_3142016_237.csv` },
+  expoMinerales: { organismo: "Secretaría de Minería", dataset: "comercio-de-minerales-de-argentina-siacam", url: `${MECON}/Comercio/expominerales-siacam.csv` },
+  expoMineraProvincia: { organismo: "Secretaría de Minería", dataset: "comercio-de-minerales-de-argentina-siacam", url: `${MECON}/Comercio/expo-mineria-por-provincia.csv` },
+  expoLitio: { organismo: "Secretaría de Minería", dataset: "exportaciones-argentinas-de-litio-siacam", url: `${MECON}/Tablero-Litio/Exportaciones-litio.csv` },
+  produccionLitio: { organismo: "Secretaría de Minería", dataset: "indice-de-produccion-minero-ipim", url: `${MECON}/ipi-minero/ipi-minero-produccion-litio.csv` },
+  proyectosMineros: { organismo: "Secretaría de Minería", dataset: "cartera-de-proyectos-mineros-en-argentina-del-siacam", url: `${MECON}/Cartera-de-Proyectos-Mineros-Metaliferos-y-Litio-del-SIACAM.xlsx` },
+  centrales: { organismo: "Secretaría de Energía", dataset: "generacion-electrica-centrales-de-generacion", url: `${ENERGIA}/9e32300b-343f-41ac-adce-2566c62721ae/resource/f397bbf6-989e-4688-988f-f0d8ea6a9317/download/generacion_electrica_centrales_de_generacion.csv` },
+  renovables: { organismo: "Secretaría de Energía", dataset: "centrales-energia-renovables", url: `${ENERGIA}/7a2390f9-1ec6-4481-83ab-cafa24ea0004/resource/2d26d1e8-c54b-4d42-9b31-f8be59f05e0a/download/centrales_y_proyectos_de_centrales_de_energia_renovable.csv` },
+  internetPenetracion: { organismo: "ENACOM", dataset: "internet-fija", url: `${ENACOM}/internet_accesos_penetracion.csv` },
+  internetPenetracionProv: { organismo: "ENACOM", dataset: "internet-fija", url: `${ENACOM}/internet_accesos_penetracion_provincias.csv` },
+  internetVelocidad: { organismo: "ENACOM", dataset: "internet-fija", url: `${ENACOM}/internet_velocidad_media_descarga.csv` },
+  internetVelocidadProv: { organismo: "ENACOM", dataset: "internet-fija", url: `${ENACOM}/internet_velocidad_media_descarga_provincias.csv` },
+  internetTecnologia: { organismo: "ENACOM", dataset: "internet-fija", url: `${ENACOM}/internet_accesos_tecnologias.csv` },
+  internetTecnologiaProv: { organismo: "ENACOM", dataset: "internet-fija", url: `${ENACOM}/internet_accesos_tecnologias_provincias.csv` },
+  movilAccesos: { organismo: "ENACOM", dataset: "comunicaciones-moviles", url: `${ENACOM}/comunicaciones_moviles_accesos.csv` },
+  movilPenetracion: { organismo: "ENACOM", dataset: "comunicaciones-moviles", url: `${ENACOM}/comunicaciones_moviles_penetracion.csv` },
+} satisfies Record<string, Fuente>;
+
+/** Todas las fuentes de los panoramas: la prueba diaria verifica que cada una se pueda leer en producción. */
+export const FUENTES_SECTORES: Fuente[] = Object.values(F);
+
+// ---------- Datasets clave por sector (para buscar_datasets) ----------
+
+interface Sector {
+  id: SectorId;
+  nombre: string;
+  /** Palabras que, en una búsqueda, indican esta industria (se comparan sin tildes ni mayúsculas). */
+  palabras: RegExp;
+  datasets: { id: string; para_que: string }[];
+}
+
+export const SECTORES: Sector[] = [
+  {
+    id: "petroleo_gas",
+    nombre: "Petróleo y gas",
+    palabras: /petrol|crudo|\bgas\b|gas natural|hidrocarbur|vaca muerta|shale|no convencional|fracking|fractura|pozo|yacimiento|upstream|operadora/,
+    datasets: [
+      { id: "produccion-de-petroleo-y-gas-tablas-dinamicas", para_que: "Producción mensual total, por empresa, provincia y cuenca, y shale/tight (SESCO)" },
+      { id: "produccion-de-petroleo-y-gas-por-pozo", para_que: "Producción pozo por pozo (Capítulo IV); los archivos completos son muy grandes" },
+      { id: "datos-de-fractura-de-pozos-adjunto-iv", para_que: "Fracturas de pozos no convencionales" },
+      { id: "inversiones-en-mercado-de-hidrocarburos-upstream", para_que: "Inversiones realizadas y previstas por empresa y área" },
+      { id: "reservas-de-petroleo-y-gas", para_que: "Reservas comprobadas por cuenca, provincia y empresa" },
+      { id: "regalias-de-petroleo-crudo-gas-natural-glp-gasolina-y-de-condensado", para_que: "Regalías pagadas por provincia y empresa" },
+    ],
+  },
+  {
+    id: "combustibles",
+    nombre: "Combustibles",
+    palabras: /combustible|nafta|gasoil|gas oil|diesel|gnc|surtidor|estacion(es)? de servicio|precio(s)? de (la )?nafta/,
+    datasets: [
+      { id: "precios-en-surtidor", para_que: "Precio vigente en cada estación de servicio, por producto y provincia" },
+      { id: "refinacion-y-comercializacion-de-petroleo-gas-y-derivados-tablas-dinamicas", para_que: "Ventas y refinación de combustibles por empresa y provincia" },
+      { id: "precios-mayoristas-resolucion-1104-04", para_que: "Precios mayoristas de combustibles" },
+    ],
+  },
+  {
+    id: "mineria",
+    nombre: "Minería",
+    palabras: /miner|litio|\boro\b|\bplata\b|cobre|mineral|siacam|carbonato/,
+    datasets: [
+      { id: "comercio-de-minerales-de-argentina-siacam", para_que: "Exportaciones mensuales por mineral y por provincia" },
+      { id: "cartera-de-proyectos-mineros-en-argentina-del-siacam", para_que: "Proyectos mineros: mineral, provincia, etapa y empresas controlantes" },
+      { id: "exportaciones-argentinas-de-litio-siacam", para_que: "Exportaciones de litio por año y destino" },
+      { id: "indice-de-produccion-minero-ipim", para_que: "Índice de producción minera y producción de carbonato de litio" },
+      { id: "empleos-generados-en-proyectos-de-litio-siacam", para_que: "Empleo en proyectos de litio por provincia" },
+      { id: "proyectos-mineros-ubicacion-aproximada", para_que: "Ubicación aproximada de proyectos mineros" },
+    ],
+  },
+  {
+    id: "electricidad",
+    nombre: "Electricidad y renovables",
+    palabras: /electric|energia renovable|renovable|solar|eolic|hidroelectric|central(es)? de generacion|potencia instalada|megavatio|\bmw\b|transmision/,
+    datasets: [
+      { id: "generacion-electrica-centrales-de-generacion", para_que: "Centrales de generación con tecnología, potencia y ubicación" },
+      { id: "centrales-energia-renovables", para_que: "Centrales y proyectos renovables: tecnología, potencia y estado" },
+      { id: "irradiancia-normal-directa", para_que: "Recurso solar por zona" },
+      { id: "anuarios-de-energia-electrica", para_que: "Generación y demanda anual por región" },
+    ],
+  },
+  {
+    id: "telecomunicaciones",
+    nombre: "Telecomunicaciones",
+    palabras: /telecomunic|internet|conectividad|banda ancha|fibra|movil(es)?|celular|telefon|enacom|\btic\b/,
+    datasets: [
+      { id: "internet-fija", para_que: "Accesos, penetración, velocidad y tecnología por provincia y localidad (trimestral)" },
+      { id: "comunicaciones-moviles", para_que: "Líneas móviles, penetración, ingresos y tráfico (trimestral)" },
+      { id: "telefonia-fija", para_que: "Accesos y penetración de telefonía fija por provincia" },
+      { id: "tv-por-suscripcion", para_que: "Accesos y penetración de TV paga por provincia" },
+    ],
+  },
+];
+
+/** Sectores a los que apunta una búsqueda, en orden de aparición en SECTORES. */
+export function sectoresDeConsulta(consulta: string): Sector[] {
+  const t = fold(consulta);
+  return t ? SECTORES.filter((s) => s.palabras.test(t)) : [];
+}
+
+// ---------- Panoramas ----------
+
+/** Lee un archivo completo (son chicos) y devuelve sus filas y los datos para citar la fuente. */
+export type Leer = (url: string) => Promise<Pick<Lectura, "filas" | "copia">>;
+
+export interface Indicador {
+  indicador: string;
+  valor?: number;
+  unidad?: string;
+  periodo?: string;
+  comparacion?: { periodo: string; valor: number; variacion_pct: number | null };
+  detalle?: Record<string, unknown>[];
+  nota?: string;
+  fuente: { organismo: string; ficha_dataset: string; descarga: string; copia_descargada?: string };
+}
+
+export interface Panorama {
+  sector: string;
+  provincia?: string;
+  indicadores: Indicador[];
+  /** Indicadores que no se pudieron calcular, con el motivo: el resto del panorama sigue siendo válido. */
+  no_disponibles: { indicador: string; motivo: string }[];
+}
+
+const num = (v: unknown): number => {
+  const s = String(v ?? "").trim();
+  if (!s) return NaN;
+  // Los archivos de este módulo usan punto decimal; algunos XLSX traen "1.0".
+  return Number(s.replace(/,/g, ""));
+};
+const r = (n: number, d = 1) => (Number.isFinite(n) ? Math.round(n * 10 ** d) / 10 ** d : n);
+const pct = (a: number, b: number): number | null => (b ? r(((a - b) / b) * 100, 1) : null);
+const mediana = (xs: number[]) => {
+  const v = [...xs].sort((a, b) => a - b);
+  const m = v.length >> 1;
+  return v.length ? (v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2) : NaN;
+};
+
+/** Nombre de provincia comparable entre organismos: "Neuquén", "NEUQUEN" y "Provincia del Neuquén" coinciden; CABA tiene varios nombres. */
+export function claveProvincia(nombre: string): string {
+  let t = fold(nombre).replace(/[.,]/g, " ").replace(/\s+/g, " ").trim();
+  t = t.replace(/^provincia (de |del )?/, "");
+  if (/^(caba|capital federal|ciudad (autonoma )?de buenos aires|ciudad autonoma|c a b a)$/.test(t)) return "caba";
+  if (t.startsWith("tierra del fuego")) return "tierra del fuego";
+  return t;
+}
+
+const mismaProvincia = (a: string, b: string) => claveProvincia(a) === claveProvincia(b);
+
+/** Período "AAAA-MM" de una fila con anio y mes. */
+const mesDe = (f: Record<string, string>) => `${f.anio}-${String(f.mes).padStart(2, "0")}`;
+const mesAnterior = (p: string, meses: number) => {
+  const [a, m] = p.split("-").map(Number);
+  const d = new Date(Date.UTC(a, m - 1 - meses, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, "0")}`;
+};
+const trimestreDe = (f: Record<string, string>) => `${f.anio}-T${f.trimestre}`;
+
+function fuente(f: Fuente, l?: Pick<Lectura, "copia">): Indicador["fuente"] {
+  return { organismo: f.organismo, ficha_dataset: `${PORTAL}/${f.dataset}`, descarga: f.url, ...(l?.copia && { copia_descargada: l.copia.descargada }) };
+}
+
+/** Último período y el mismo período un año antes, de una tabla con una fila por período (o filtrada a una). */
+function ultimoYAnio(filas: Record<string, string>[], periodo: (f: Record<string, string>) => string, valor: (f: Record<string, string>) => number, anterior: (p: string) => string) {
+  const porPeriodo = new Map<string, number>();
+  for (const f of filas) {
+    const v = valor(f);
+    if (Number.isFinite(v)) porPeriodo.set(periodo(f), (porPeriodo.get(periodo(f)) ?? 0) + v);
+  }
+  const periodos = [...porPeriodo.keys()].sort();
+  const ultimo = periodos.at(-1);
+  if (!ultimo) throw new Error("el archivo no trae datos");
+  const previo = anterior(ultimo);
+  const vu = porPeriodo.get(ultimo)!;
+  const vp = porPeriodo.get(previo);
+  return { periodo: ultimo, valor: vu, comparacion: vp === undefined ? undefined : { periodo: previo, valor: vp, variacion_pct: pct(vu, vp) } };
+}
+
+const anioAntes = (p: string) => (p.includes("-T") ? `${Number(p.slice(0, 4)) - 1}${p.slice(4)}` : mesAnterior(p, 12));
+
+/** Ranking del último período por una columna (empresa, provincia), con participación sobre el total. */
+function ranking(filas: Record<string, string>[], col: string, valorCol: string, top: number, d = 0) {
+  const ultimo = filas.map(mesDe).sort().at(-1)!;
+  const del = filas.filter((f) => mesDe(f) === ultimo);
+  const total = del.reduce((s, f) => s + (num(f[valorCol]) || 0), 0);
+  const filasTop = del
+    .map((f) => ({ nombre: f[col], valor: num(f[valorCol]) || 0 }))
+    .filter((x) => x.valor > 0)
+    .sort((a, b) => b.valor - a.valor)
+    .slice(0, top)
+    .map((x) => ({ [col]: x.nombre, valor: r(x.valor, d), participacion_pct: r((x.valor / total) * 100, 1) }));
+  return { periodo: ultimo, total, filas: filasTop };
+}
+
+type Calculo = (leer: Leer, provincia?: string) => Promise<Indicador | Indicador[]>;
+
+const M3_A_BARRILES = 6.2898;
+
+const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: string; calcular: Calculo }[] }> = {
+  petroleo_gas: {
+    nombre: "Petróleo y gas",
+    calculos: [
+      {
+        indicador: "Producción de petróleo",
+        async calcular(leer, provincia) {
+          const f = provincia ? F.petroleoProvincia : F.petroleoTotal;
+          const l = await leer(f.url);
+          const filas = provincia ? l.filas.filter((x) => mismaProvincia(x.provincia, provincia)) : l.filas;
+          if (!filas.length) throw new Error(`no hay producción de petróleo informada para ${provincia}`);
+          const u = ultimoYAnio(filas, mesDe, (x) => num(x.produccion_petroleo_promedio_dia_m3), anioAntes);
+          return {
+            indicador: "Producción de petróleo (promedio diario del mes)",
+            valor: r(u.valor, 0),
+            unidad: "m³ por día",
+            periodo: u.periodo,
+            comparacion: u.comparacion && { ...u.comparacion, valor: r(u.comparacion.valor, 0) },
+            nota: `Equivale a unos ${Math.round((u.valor * M3_A_BARRILES) / 1000)} mil barriles por día (1 m³ = 6,29 barriles).`,
+            fuente: fuente(f, l),
+          };
+        },
+      },
+      {
+        indicador: "Producción de gas",
+        async calcular(leer, provincia) {
+          const f = provincia ? F.gasProvincia : F.gasTotal;
+          const l = await leer(f.url);
+          const filas = provincia ? l.filas.filter((x) => mismaProvincia(x.provincia, provincia)) : l.filas;
+          if (!filas.length) throw new Error(`no hay producción de gas informada para ${provincia}`);
+          const u = ultimoYAnio(filas, mesDe, (x) => num(x.produccion_gas_promedio_dia_mm3), anioAntes);
+          return {
+            indicador: "Producción de gas natural (promedio diario del mes)",
+            valor: r(u.valor / 1000, 1),
+            unidad: "millones de m³ por día",
+            periodo: u.periodo,
+            comparacion: u.comparacion && { ...u.comparacion, valor: r(u.comparacion.valor / 1000, 1) },
+            fuente: fuente(f, l),
+          };
+        },
+      },
+      {
+        indicador: "Peso del no convencional",
+        async calcular(leer, provincia) {
+          if (provincia) throw new Error("este archivo es solo del total del país");
+          const res: Indicador[] = [];
+          for (const [f, nombre] of [
+            [F.petroleoTipo, "petróleo"],
+            [F.gasTipo, "gas"],
+          ] as const) {
+            const l = await leer(f.url);
+            const ultimo = l.filas.map(mesDe).sort().at(-1)!;
+            const del = l.filas.filter((x) => mesDe(x) === ultimo);
+            const total = del.reduce((s, x) => s + (num(x.cantidad_m3) || 0), 0);
+            const noConv = del.filter((x) => !/convencional/i.test(x.concepto) || /no convencional/i.test(x.concepto)).reduce((s, x) => s + (num(x.cantidad_m3) || 0), 0);
+            res.push({
+              indicador: `Participación del no convencional (shale y tight) en la producción de ${nombre}`,
+              valor: r((noConv / total) * 100, 1),
+              unidad: "% de la producción del mes",
+              periodo: ultimo,
+              detalle: del.map((x) => ({ concepto: x.concepto, m3: r(num(x.cantidad_m3), 0) })),
+              fuente: fuente(f, l),
+            });
+          }
+          return res;
+        },
+      },
+      {
+        indicador: "Principales operadoras",
+        async calcular(leer, provincia) {
+          if (provincia) throw new Error("el archivo por empresa no se abre por provincia");
+          const res: Indicador[] = [];
+          for (const [f, col, nombre, unidad, div] of [
+            [F.petroleoEmpresa, "produccion_petroleo_promedio_dia_m3", "petróleo", "m³ por día", 1],
+            [F.gasEmpresa, "produccion_gas_promedio_dia_mm3", "gas", "miles de m³ por día", 1],
+          ] as const) {
+            const l = await leer(f.url);
+            const k = ranking(l.filas, "empresa", col, 10);
+            res.push({
+              indicador: `Principales operadoras de ${nombre} (último mes)`,
+              periodo: k.periodo,
+              unidad,
+              detalle: k.filas.map((x) => ({ ...x, valor: r(Number(x.valor) / div, 0) })),
+              nota: "Participación sobre el total producido por todas las empresas ese mes. Una misma compañía puede figurar con más de una razón social.",
+              fuente: fuente(f, l),
+            });
+          }
+          return res;
+        },
+      },
+      {
+        indicador: "Provincias productoras",
+        async calcular(leer, provincia) {
+          if (provincia) throw new Error("ya se filtró por provincia");
+          const l = await leer(F.petroleoProvincia.url);
+          const k = ranking(l.filas, "provincia", "produccion_petroleo_promedio_dia_m3", 10);
+          return { indicador: "Producción de petróleo por provincia (último mes)", periodo: k.periodo, unidad: "m³ por día", detalle: k.filas, fuente: fuente(F.petroleoProvincia, l) };
+        },
+      },
+    ],
+  },
+
+  combustibles: {
+    nombre: "Combustibles",
+    calculos: [
+      {
+        indicador: "Precios en surtidor",
+        async calcular(leer, provincia) {
+          const l = await leer(F.surtidor.url);
+          let filas = l.filas.filter((x) => /diurno/i.test(x.tipohorario));
+          if (provincia) filas = filas.filter((x) => mismaProvincia(x.provincia, provincia));
+          if (!filas.length) throw new Error(`no hay estaciones informadas en ${provincia}`);
+          // Cada estación informa su precio vigente; algunas dejaron de actualizarlo. Solo cuentan los de los últimos 90 días.
+          const fecha = (x: Record<string, string>) => String(x.fecha_vigencia ?? "").slice(0, 10);
+          const ultima = filas.map(fecha).filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d)).sort().at(-1);
+          if (!ultima) throw new Error("el archivo no trae fechas de vigencia legibles");
+          const desde = new Date(Date.parse(ultima) - 90 * 864e5).toISOString().slice(0, 10);
+          const recientes = filas.filter((x) => fecha(x) >= desde);
+          const porProducto = new Map<string, number[]>();
+          for (const x of recientes) {
+            const p = num(x.precio);
+            if (p > 0) porProducto.set(x.producto, [...(porProducto.get(x.producto) ?? []), p]);
+          }
+          return {
+            indicador: `Precio en surtidor por producto${provincia ? "" : " (todo el país)"}`,
+            unidad: "pesos por litro (GNC: por m³)",
+            periodo: ultima,
+            detalle: [...porProducto]
+              .sort((a, b) => b[1].length - a[1].length)
+              .map(([producto, ps]) => ({ producto, mediana: r(mediana(ps), 0), minimo: r(Math.min(...ps), 0), maximo: r(Math.max(...ps), 0), estaciones: ps.length })),
+            nota: `Mediana de los precios diurnos informados por cada estación con vigencia entre ${desde} y ${ultima}; las estaciones que no actualizaron su precio en ese lapso no se cuentan.`,
+            fuente: fuente(F.surtidor, l),
+          };
+        },
+      },
+    ],
+  },
+
+  mineria: {
+    nombre: "Minería",
+    calculos: [
+      {
+        indicador: "Exportaciones mineras",
+        async calcular(leer, provincia) {
+          if (provincia) throw new Error("las exportaciones mensuales por mineral no se abren por provincia (ver la siguiente)");
+          const l = await leer(F.expoMinerales.url);
+          const mes = (x: Record<string, string>) => `${x.ANYO}-${String(x.MES).padStart(2, "0")}`;
+          const meses = [...new Set(l.filas.map(mes))].sort();
+          const ultimo = meses.at(-1)!;
+          const ult12 = new Set(Array.from({ length: 12 }, (_, i) => mesAnterior(ultimo, i)));
+          const prev12 = new Set(Array.from({ length: 12 }, (_, i) => mesAnterior(ultimo, i + 12)));
+          const suma = (set: Set<string>, grupo?: string) =>
+            l.filas.filter((x) => set.has(mes(x)) && (!grupo || x.GRUPO === grupo)).reduce((s, x) => s + (num(x.FOB) || 0), 0);
+          const total = suma(ult12);
+          const totalPrev = suma(prev12);
+          const grupos = [...new Set(l.filas.filter((x) => ult12.has(mes(x))).map((x) => x.GRUPO))]
+            .map((g) => ({ mineral: g, actual: suma(ult12, g), previo: suma(prev12, g) }))
+            .sort((a, b) => b.actual - a.actual)
+            .slice(0, 8)
+            .map((g) => ({ mineral: g.mineral, usd_millones: r(g.actual / 1e6, 1), participacion_pct: r((g.actual / total) * 100, 1), variacion_pct: pct(g.actual, g.previo) }));
+          return {
+            indicador: "Exportaciones mineras de los últimos 12 meses",
+            valor: r(total / 1e6, 0),
+            unidad: "millones de USD FOB",
+            periodo: `${mesAnterior(ultimo, 11)} a ${ultimo}`,
+            comparacion: { periodo: `${mesAnterior(ultimo, 23)} a ${mesAnterior(ultimo, 12)}`, valor: r(totalPrev / 1e6, 0), variacion_pct: pct(total, totalPrev) },
+            detalle: grupos,
+            fuente: fuente(F.expoMinerales, l),
+          };
+        },
+      },
+      {
+        indicador: "Exportaciones mineras por provincia",
+        async calcular(leer, provincia) {
+          const l = await leer(F.expoMineraProvincia.url);
+          const anio = l.filas.map((x) => x.ANYO).sort().at(-1)!;
+          const del = l.filas.filter((x) => x.ANYO === anio);
+          const total = del.reduce((s, x) => s + (num(x.USD_FOB) || 0), 0);
+          if (provincia) {
+            const filas = l.filas.filter((x) => mismaProvincia(x.PROVINCIA, provincia));
+            if (!filas.length) throw new Error(`no hay exportaciones mineras informadas para ${provincia}`);
+            const u = ultimoYAnio(filas, (x) => x.ANYO, (x) => num(x.USD_FOB), (p) => String(Number(p) - 1));
+            return {
+              indicador: "Exportaciones mineras de la provincia (año)",
+              valor: r(u.valor, 1),
+              unidad: "millones de USD FOB",
+              periodo: u.periodo,
+              comparacion: u.comparacion && { ...u.comparacion, valor: r(u.comparacion.valor, 1) },
+              nota: u.periodo === anio ? `Es el ${r((u.valor / total) * 100, 1)} % de las exportaciones mineras del país ese año.` : undefined,
+              fuente: fuente(F.expoMineraProvincia, l),
+            };
+          }
+          return {
+            indicador: "Exportaciones mineras por provincia (año)",
+            periodo: anio,
+            unidad: "millones de USD FOB",
+            detalle: del
+              .map((x) => ({ provincia: x.PROVINCIA, usd_millones: r(num(x.USD_FOB), 1), participacion_pct: r((num(x.USD_FOB) / total) * 100, 1) }))
+              .sort((a, b) => b.usd_millones - a.usd_millones)
+              .slice(0, 10),
+            fuente: fuente(F.expoMineraProvincia, l),
+          };
+        },
+      },
+      {
+        indicador: "Litio",
+        async calcular(leer, provincia) {
+          if (provincia) throw new Error("los datos de litio de este panorama son del total del país");
+          const [le, lp] = await Promise.all([leer(F.expoLitio.url), leer(F.produccionLitio.url)]);
+          const expo = ultimoYAnio(le.filas, (x) => x["Año"], (x) => num(x.Exportaciones_FOB), (p) => String(Number(p) - 1));
+          const ultExpo = le.filas.find((x) => x["Año"] === expo.periodo)!;
+          // Período "1/6/2023" (día/mes/año).
+          const per = (x: Record<string, string>) => {
+            const [, m, a] = String(x.Periodo).split("/");
+            return `${a}-${String(m).padStart(2, "0")}`;
+          };
+          const prod = ultimoYAnio(lp.filas, per, (x) => num(x.Carbonato_de_Litio_TN), anioAntes);
+          return [
+            {
+              indicador: "Exportaciones de litio (año)",
+              valor: r(expo.valor, 0),
+              unidad: "millones de USD FOB",
+              periodo: expo.periodo,
+              comparacion: expo.comparacion && { ...expo.comparacion, valor: r(expo.comparacion.valor, 0) },
+              nota: `Fue el ${r(num(ultExpo["Participación_sobre_total_exportado"]) * 100, 1)} % de las exportaciones mineras.`,
+              fuente: fuente(F.expoLitio, le),
+            },
+            {
+              indicador: "Producción de carbonato de litio (mes)",
+              valor: r(prod.valor, 0),
+              unidad: "toneladas",
+              periodo: prod.periodo,
+              comparacion: prod.comparacion && { ...prod.comparacion, valor: r(prod.comparacion.valor, 0) },
+              fuente: fuente(F.produccionLitio, lp),
+            },
+          ];
+        },
+      },
+      {
+        indicador: "Cartera de proyectos",
+        async calcular(leer, provincia) {
+          const l = await leer(F.proyectosMineros.url);
+          const filas = l.filas.filter((x) => x.NOMBRE?.trim() && (!provincia || mismaProvincia(x.PROVINCIA, provincia)));
+          if (!filas.length) throw new Error(`no hay proyectos metalíferos ni de litio informados en ${provincia}`);
+          const contar = (col: string) =>
+            Object.entries(filas.reduce<Record<string, number>>((acc, x) => ((acc[x[col] || "Sin dato"] = (acc[x[col] || "Sin dato"] ?? 0) + 1), acc), {}))
+              .sort((a, b) => b[1] - a[1])
+              .map(([k, n]) => ({ [col.toLowerCase()]: k, proyectos: n }));
+          const enMarcha = filas.filter((x) => /produccion|construccion/i.test(fold(x.ESTADO)));
+          return {
+            indicador: "Proyectos mineros metalíferos y de litio",
+            valor: filas.length,
+            unidad: "proyectos",
+            detalle: [
+              { por_etapa: contar("ESTADO") },
+              { por_mineral: contar("MINERAL PRINCIPAL").slice(0, 8) },
+              ...(provincia ? [] : [{ por_provincia: contar("PROVINCIA").slice(0, 10) }]),
+              { en_produccion_o_construccion: enMarcha.map((x) => ({ proyecto: x.NOMBRE, mineral: x["MINERAL PRINCIPAL"], provincia: x.PROVINCIA, etapa: x.ESTADO, controlante: x["CONTROLANTE (1°)"] })) },
+            ],
+            nota: "Cartera publicada por el SIACAM; no incluye minerales no metalíferos ni rocas de aplicación (están en otro archivo del mismo dataset).",
+            fuente: fuente(F.proyectosMineros, l),
+          };
+        },
+      },
+    ],
+  },
+
+  electricidad: {
+    nombre: "Electricidad y renovables",
+    calculos: [
+      {
+        indicador: "Potencia instalada",
+        async calcular(leer, provincia) {
+          const l = await leer(F.centrales.url);
+          const filas = provincia ? l.filas.filter((x) => mismaProvincia(x.provincia, provincia)) : l.filas;
+          if (!filas.length) throw new Error(`no hay centrales informadas en ${provincia}`);
+          const porTec = new Map<string, { mw: number; n: number }>();
+          for (const x of filas) {
+            const t = x.tecnologia_etiqueta || x.tecnologia || "Sin dato";
+            const a = porTec.get(t) ?? { mw: 0, n: 0 };
+            a.mw += num(x.potencia_instalada_mw) || 0;
+            a.n += 1;
+            porTec.set(t, a);
+          }
+          const total = [...porTec.values()].reduce((s, a) => s + a.mw, 0);
+          return {
+            indicador: "Potencia instalada por tecnología",
+            valor: r(total, 0),
+            unidad: "MW",
+            detalle: [...porTec]
+              .sort((a, b) => b[1].mw - a[1].mw)
+              .map(([tecnologia, a]) => ({ tecnologia, mw: r(a.mw, 0), participacion_pct: r((a.mw / total) * 100, 1), centrales: a.n })),
+            nota: "Padrón de centrales publicado por la Secretaría de Energía; el archivo no indica a qué fecha corresponde: ver la fecha de actualización en la ficha.",
+            fuente: fuente(F.centrales, l),
+          };
+        },
+      },
+      {
+        indicador: "Renovables",
+        async calcular(leer, provincia) {
+          const l = await leer(F.renovables.url);
+          const filas = provincia ? l.filas.filter((x) => mismaProvincia(x.provincia, provincia)) : l.filas;
+          if (!filas.length) throw new Error(`no hay centrales ni proyectos renovables informados en ${provincia}`);
+          const NOMBRES: Record<string, string> = { EOL: "Eólica", SFV: "Solar fotovoltaica", HI: "Hidroeléctrica", PAH: "Pequeño aprovechamiento hidroeléctrico", BG: "Biogás", BM: "Biomasa", BGRS: "Biogás de relleno sanitario" };
+          const agrupar = (col: string, nombre = (s: string) => s) => {
+            const m = new Map<string, { mw: number; n: number }>();
+            for (const x of filas) {
+              const k = nombre(x[col] || "Sin dato");
+              const a = m.get(k) ?? { mw: 0, n: 0 };
+              a.mw += num(x.potencia_mw) || 0;
+              a.n += 1;
+              m.set(k, a);
+            }
+            return [...m].sort((a, b) => b[1].mw - a[1].mw).map(([k, a]) => ({ [col]: k, mw: r(a.mw, 0), proyectos: a.n }));
+          };
+          const conPotencia = filas.filter((x) => num(x.potencia_mw) > 0);
+          const sinDato = filas.length - conPotencia.length;
+          return {
+            indicador: "Centrales y proyectos de energía renovable",
+            ...(conPotencia.length && { valor: r(conPotencia.reduce((s, x) => s + num(x.potencia_mw), 0), 0), unidad: "MW informados (en operación, en construcción y proyectados)" }),
+            detalle: [{ por_estado: agrupar("estado") }, { por_tecnologia: agrupar("tecnologia", (s) => NOMBRES[s] ?? s) }, ...(provincia ? [] : [{ por_provincia: agrupar("provincia").slice(0, 10) }])],
+            nota:
+              `${filas.length} registros en el archivo; ${sinDato} no informan potencia${sinDato ? " y no se suman" : ""}. ` +
+              "Muchos registros tampoco informan estado ('Sin dato'): no se puede saber por este archivo cuáles están en operación. Para la potencia en operación, ver 'Potencia instalada por tecnología'.",
+            fuente: fuente(F.renovables, l),
+          };
+        },
+      },
+    ],
+  },
+
+  telecomunicaciones: {
+    nombre: "Telecomunicaciones",
+    calculos: [
+      {
+        indicador: "Internet fija: penetración",
+        async calcular(leer, provincia) {
+          const f = provincia ? F.internetPenetracionProv : F.internetPenetracion;
+          const l = await leer(f.url);
+          const filas = provincia ? l.filas.filter((x) => mismaProvincia(x.provincia, provincia)) : l.filas;
+          if (!filas.length) throw new Error(`ENACOM no informa ${provincia}`);
+          const u = ultimoYAnio(filas, trimestreDe, (x) => num(x.accesos_cada_100_hogares), anioAntes);
+          const res: Indicador[] = [
+            { indicador: "Accesos a internet fija cada 100 hogares", valor: r(u.valor, 1), unidad: "accesos cada 100 hogares", periodo: u.periodo, comparacion: u.comparacion, fuente: fuente(f, l) },
+          ];
+          if (!provincia) {
+            const lp = await leer(F.internetPenetracionProv.url);
+            const ult = lp.filas.map(trimestreDe).sort().at(-1)!;
+            const del = lp.filas.filter((x) => trimestreDe(x) === ult).map((x) => ({ provincia: x.provincia, cada_100_hogares: r(num(x.accesos_cada_100_hogares), 1) }));
+            del.sort((a, b) => b.cada_100_hogares - a.cada_100_hogares);
+            res.push({
+              indicador: "Provincias con más y menos penetración de internet fija",
+              periodo: ult,
+              unidad: "accesos cada 100 hogares",
+              detalle: [{ mas_conectadas: del.slice(0, 5) }, { menos_conectadas: del.slice(-5).reverse() }],
+              nota: "Más de 100 accesos cada 100 hogares indica más de un acceso por hogar o accesos de empresas.",
+              fuente: fuente(F.internetPenetracionProv, lp),
+            });
+          }
+          return res;
+        },
+      },
+      {
+        indicador: "Internet fija: velocidad",
+        async calcular(leer, provincia) {
+          const f = provincia ? F.internetVelocidadProv : F.internetVelocidad;
+          const l = await leer(f.url);
+          const filas = provincia ? l.filas.filter((x) => mismaProvincia(x.provincia, provincia)) : l.filas;
+          if (!filas.length) throw new Error(`ENACOM no informa ${provincia}`);
+          const u = ultimoYAnio(filas, trimestreDe, (x) => num(x.Mbps), anioAntes);
+          return { indicador: "Velocidad media de descarga de internet fija", valor: r(u.valor, 1), unidad: "Mbps", periodo: u.periodo, comparacion: u.comparacion, fuente: fuente(f, l) };
+        },
+      },
+      {
+        indicador: "Internet fija: tecnología",
+        async calcular(leer, provincia) {
+          const f = provincia ? F.internetTecnologiaProv : F.internetTecnologia;
+          const l = await leer(f.url);
+          const filas = provincia ? l.filas.filter((x) => mismaProvincia(x.provincia, provincia)) : l.filas;
+          if (!filas.length) throw new Error(`ENACOM no informa ${provincia}`);
+          const ult = filas.map(trimestreDe).sort().at(-1)!;
+          const x = filas.find((y) => trimestreDe(y) === ult)!;
+          const prev = filas.find((y) => trimestreDe(y) === anioAntes(ult));
+          const total = num(x.total);
+          const techs = ["fibra_optica", "cablemodem", "adsl", "wireless", "otros"];
+          return {
+            indicador: "Accesos a internet fija por tecnología",
+            valor: total,
+            unidad: "accesos",
+            periodo: ult,
+            comparacion: prev ? { periodo: anioAntes(ult), valor: num(prev.total), variacion_pct: pct(total, num(prev.total)) } : undefined,
+            detalle: techs.map((t) => ({ tecnologia: t, accesos: num(x[t]), participacion_pct: r((num(x[t]) / total) * 100, 1), ...(prev && { variacion_anual_pct: pct(num(x[t]), num(prev[t])) }) })),
+            fuente: fuente(f, l),
+          };
+        },
+      },
+      {
+        indicador: "Telefonía móvil",
+        async calcular(leer, provincia) {
+          if (provincia) throw new Error("ENACOM publica los datos móviles solo para el total del país");
+          const [la, lp] = await Promise.all([leer(F.movilAccesos.url), leer(F.movilPenetracion.url)]);
+          const u = ultimoYAnio(la.filas, trimestreDe, (x) => num(x.operativos), anioAntes);
+          const ult = la.filas.find((x) => trimestreDe(x) === u.periodo)!;
+          const pen = lp.filas.find((x) => trimestreDe(x) === u.periodo);
+          return {
+            indicador: "Líneas móviles operativas",
+            valor: u.valor,
+            unidad: "líneas",
+            periodo: u.periodo,
+            comparacion: u.comparacion,
+            detalle: [{ prepago: num(ult.prepago), pospago: num(ult.pospago), lineas_cada_100_habitantes: pen ? num(pen.accesos_100_hab) : null }],
+            fuente: fuente(F.movilAccesos, la),
+          };
+        },
+      },
+    ],
+  },
+};
+
+export const SECTOR_IDS = Object.keys(PANORAMAS) as SectorId[];
+
+/** Calcula el panorama de un sector. Cada indicador falla por separado: si un archivo no responde, el resto se entrega igual. */
+export async function panorama(sector: SectorId, leer: Leer, provincia?: string): Promise<Panorama> {
+  const p = PANORAMAS[sector];
+  // Cada archivo se lee una sola vez aunque lo usen varios indicadores.
+  const leidos = new Map<string, ReturnType<Leer>>();
+  const leerUnaVez: Leer = (url) => {
+    if (!leidos.has(url)) leidos.set(url, leer(url));
+    return leidos.get(url)!;
+  };
+  const resultados = await Promise.allSettled(p.calculos.map((c) => c.calcular(leerUnaVez, provincia)));
+  const indicadores: Indicador[] = [];
+  const no_disponibles: Panorama["no_disponibles"] = [];
+  resultados.forEach((res, i) => {
+    if (res.status === "fulfilled") indicadores.push(...(Array.isArray(res.value) ? res.value : [res.value]));
+    else no_disponibles.push({ indicador: p.calculos[i].indicador, motivo: res.reason instanceof Error ? res.reason.message : String(res.reason) });
+  });
+  return { sector: p.nombre, ...(provincia && { provincia }), indicadores, no_disponibles };
+}

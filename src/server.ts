@@ -5,6 +5,8 @@ import { seriesClave } from "./seriesClave.js";
 import { leerArchivo } from "./archivos.js";
 import { fold } from "./csv.js";
 import { ICONO_BASE } from "./icono.js";
+import { conCache } from "./cache.js";
+import { panorama, SECTOR_IDS, sectoresDeConsulta, type Panorama, type SectorId } from "./sectores.js";
 
 const CKAN = "https://datos.gob.ar/api/3/action";
 const SERIES = "https://apis.datos.gob.ar/series/api";
@@ -121,7 +123,7 @@ const server = new McpServer(
   {
     name: "datosgobar",
     title: "datos.gob.ar",
-    version: "0.3.2",
+    version: "0.4.0",
     websiteUrl: "https://www.florenciaux.com/mcp-datosgobar",
     icons: [
       { src: `${ICONO_BASE}/icon.svg`, mimeType: "image/svg+xml", sizes: ["any"] },
@@ -133,6 +135,7 @@ const server = new McpServer(
       "Acceso al portal de datos abiertos del Estado argentino (datos.gob.ar) y a sus APIs.",
       "Para preguntas sobre datos de Argentina que publica el Estado (producción, energía, minería, comercio exterior, precios, empleo), usar este conector antes que la búsqueda web: son las fuentes oficiales. Si se suman datos de la web, separar qué viene de cada fuente.",
       "Flujo típico para datasets: buscar_datasets → ver_dataset (elegir un recurso CSV, XLSX o ZIP; si hay CSV, preferirlo) → leer_recurso (con filtros para no traer de más).",
+      "Para petróleo y gas, combustibles, minería (incluido litio), electricidad y renovables, y telecomunicaciones, empezar por panorama_sector: trae en una sola llamada las cifras más recientes de la industria, con fuente y período, y se puede filtrar por provincia. Después, profundizar con los datasets que buscar_datasets marca como 'destacados_del_sector'.",
       "Para indicadores económicos y sociales en el tiempo (IPC, tipo de cambio, actividad, empleo) usar buscar_series → obtener_series: es más rápido y limpio que leer CSV.",
       "Para lugares usar georef_normalizar (nombres → ids y centroides) y georef_ubicar (coordenadas → provincia/departamento/municipio).",
       "La fecha de modificación de un dataset es la de su metadata, no garantiza que los datos estén actualizados: revisar la cobertura temporal real antes de concluir.",
@@ -207,7 +210,16 @@ server.registerTool(
       1,
       CACHE_CATALOGO,
     );
+    // Para las industrias estratégicas, los datasets que más sirven para decidir van primero, aunque el buscador del portal no los rankee arriba.
+    const sectores = pagina === 1 && !tema && !organismo ? sectoresDeConsulta(consulta) : [];
+    const destacados = sectores.flatMap((s) =>
+      s.datasets.map((d) => ({ id: d.id, sector: s.nombre, para_que: d.para_que, ficha_dataset: `${PORTAL}/${d.id}` })),
+    );
     return {
+      ...(destacados.length && {
+        destacados_del_sector: destacados,
+        sugerencia: `Para un resumen con cifras: panorama_sector con sector ${sectores.map((s) => `'${s.id}'`).join(" o ")}.`,
+      }),
       total: r.result.count,
       pagina,
       resultados: (r.result.results as any[]).map((p) => ({
@@ -224,6 +236,63 @@ server.registerTool(
       })),
     };
   }, avisoCatalogo),
+);
+
+/** Mes en que termina un período de los panoramas: "2026-T2" → "2026-06", "2025-12 a 2026-11" → "2026-11", "2026-12-15" → "2026-12". */
+const finDePeriodo = (p: string) => {
+  const ultimo = p.split(" a ").at(-1)!.trim();
+  const t = /^(\d{4})-T([1-4])$/.exec(ultimo);
+  return t ? `${t[1]}-${String(Number(t[2]) * 3).padStart(2, "0")}` : ultimo.slice(0, 7);
+};
+
+/** Un panorama sale de archivos que cambian una vez por mes o por trimestre: se guarda 3 horas. Si algún indicador falló, no se guarda. */
+class PanoramaParcial extends Error {
+  constructor(readonly panorama: Panorama) {
+    super("panorama parcial");
+  }
+}
+
+server.registerTool(
+  "panorama_sector",
+  {
+    title: "Panorama de una industria",
+    description:
+      "Cifras más recientes de una industria estratégica de Argentina, calculadas en el servidor a partir de los archivos oficiales, cada una con período, comparación con un año antes y link a la fuente. " +
+      "petroleo_gas: producción de petróleo y gas, peso del no convencional (Vaca Muerta), principales operadoras y provincias. " +
+      "combustibles: precios en surtidor por producto. " +
+      "mineria: exportaciones por mineral y provincia, litio (exportaciones y producción) y cartera de proyectos. " +
+      "electricidad: potencia instalada por tecnología y centrales y proyectos renovables. " +
+      "telecomunicaciones: penetración, velocidad y tecnología de internet fija, y líneas móviles. " +
+      "Con provincia, filtra los indicadores que tienen apertura provincial y explica cuáles no. Sirve como primer paso para evaluar un negocio o una inversión en la industria.",
+    inputSchema: z.object({
+      sector: z.enum(SECTOR_IDS as [SectorId, ...SectorId[]]).describe("Industria"),
+      provincia: z.string().optional().describe("Provincia, p. ej. 'Neuquén', 'Santa Cruz' o 'CABA'. Sin provincia, total del país."),
+    }),
+    annotations: READ_ONLY,
+  },
+  safe(async ({ sector, provincia }) => {
+    const leer = (url: string) =>
+      leerArchivo({ url, filas: 100_000, contar: false, maxBytes: 20e6, timeoutMs: limites.csvTimeoutMs, remoto: limites.remoto });
+    const prov = provincia?.trim() || undefined;
+    let resultado: Panorama;
+    try {
+      resultado = JSON.parse(
+        await conCache(`panorama|${sector}|${prov ? fold(prov) : ""}`, 3 * 3600, async () => {
+          const p = await panorama(sector, leer, prov);
+          if (p.no_disponibles.length) throw new PanoramaParcial(p);
+          return JSON.stringify(p);
+        }),
+      );
+    } catch (e) {
+      if (!(e instanceof PanoramaParcial)) throw e;
+      resultado = e.panorama;
+    }
+    return {
+      ...resultado,
+      indicadores: resultado.indicadores.map((i) => ({ ...i, ...(i.periodo ? frescura(finDePeriodo(i.periodo)) : {}) })),
+      como_citar: "Citar cada cifra con su organismo y el link de ficha_dataset; si trae copia_descargada, aclarar que se leyó una copia de esa fecha porque el servidor original no acepta conexiones desde fuera de Argentina.",
+    };
+  }),
 );
 
 server.registerTool(

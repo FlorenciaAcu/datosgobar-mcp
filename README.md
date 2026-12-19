@@ -6,7 +6,7 @@
 
 Servidor MCP para consultar el portal de datos abiertos del Estado argentino, [datos.gob.ar](https://datos.gob.ar), y sus APIs de Series de Tiempo y Georef desde Claude, ChatGPT o cualquier cliente MCP. Cada respuesta trae la fuente y la fecha del dato.
 
-Versión 0.3.2. Proyecto independiente, no oficial.
+Versión 0.4.0. Proyecto independiente, no oficial.
 
 ## Uso rápido
 
@@ -34,6 +34,7 @@ Habla el protocolo MCP 2026-07-28 y también el de 2025, sin sesiones (SDK v2 de
 | `buscar_datasets` | Búsqueda por texto, con filtros por tema, organismo y formato. Con orden `recientes` o `creados`, muestra las novedades del portal |
 | `ver_dataset` | Detalle de un dataset: periodicidad, cobertura y recursos (archivos) |
 | `leer_recurso` | Lee CSV, XLSX y ZIP con CSV adentro, con filtros y conteo. Agrupa y calcula sumas, promedios, mínimos, máximos y conteos en el servidor, y puede quedarse solo con el período más reciente. Los CSV (también dentro de un ZIP) se leen en streaming, sin descargarlos completos |
+| `panorama_sector` | Cifras más recientes de una industria estratégica, con comparación anual y fuente: petróleo y gas, combustibles, minería (incluido litio), electricidad y renovables, y telecomunicaciones. Se puede filtrar por provincia |
 | `buscar_series` | Busca series de tiempo oficiales (IPC, tipo de cambio, EMAE…) |
 | `obtener_series` | Valores de series: rango, últimos N, variación mensual o interanual, cambio de frecuencia |
 | `buscar_codigos` | Traduce actividades (CLAE de AFIP y letra de sector) y departamentos a los códigos de los datos de empleo, salarios y establecimientos del CEP XXI, y al revés |
@@ -46,6 +47,8 @@ Ejemplos de preguntas que resuelve:
 - "¿Cuál es el precio promedio de la nafta súper en Córdoba según el dataset de surtidores?"
 - "Traeme la inflación interanual de los últimos 12 meses."
 - "¿Cuánto oro y plata exportó Argentina en 2024?"
+- "Quiero invertir en Vaca Muerta: ¿cómo viene la producción de Neuquén y quiénes son las principales operadoras?"
+- "¿Qué provincias tienen menos conexión a internet fija?"
 - "¿Qué datasets de salud publica el Ministerio y cuáles están en CSV?"
 
 ## Instalación local
@@ -124,6 +127,7 @@ Cuando un archivo no se puede leer desde la nube ni tiene copia, `leer_recurso` 
 - **Variaciones calculadas localmente.** La API de Series omite los últimos 12 meses cuando se le pide `percent_change_a_year_ago` (verificado en diciembre de 2026). Por eso `obtener_series` pide el nivel y calcula las variaciones, y la prueba de humo lo compara con el cálculo manual.
 - **Series discontinuadas al final y series clave primero.** La búsqueda de la API suele rankear primero series discontinuadas, y para consultas como "ipc nacional nivel general" no devuelve la serie del INDEC. `buscar_series` pone primero 13 indicadores clave con ids verificados (`src/seriesClave.ts`) y deja las discontinuadas al final; una prueba controla que esos ids sigan vigentes.
 - **Filtros sin tildes ni mayúsculas.** "Córdoba", "CORDOBA" y "cordoba" coinciden.
+- **Industrias estratégicas.** `panorama_sector` (`src/sectores.ts`) lee archivos chicos y verificados de la Secretaría de Energía, la Secretaría de Minería y ENACOM y calcula en el servidor el último dato, la comparación con un año antes y rankings, cada cifra con su fuente. Cada indicador falla por separado: si un archivo no responde, el resto se entrega y la respuesta dice qué faltó y por qué. Con provincia, filtra lo que tiene apertura provincial y explica lo que no. En combustibles usa la mediana de los precios con vigencia en los últimos 90 días, porque algunas estaciones dejan de actualizar su precio. `buscar_datasets` muestra primero los datasets clave del sector cuando la búsqueda es de una de estas industrias. La prueba diaria verifica que cada panorama se calcule completo y con datos recientes.
 - **Información, no filas.** `leer_recurso` agrupa y suma en el servidor (`agrupar_por`, `medidas`) y puede quedarse con el último período (`solo_ultimo_periodo`), para responder "empleo por sector en el último mes" sin mandar miles de filas al modelo.
 - **Antigüedad explícita.** Las respuestas con fechas traen `datos_hasta` y `meses_de_antiguedad`, y avisan cuando el dato tiene más de 12 meses. Muchos archivos por departamento del portal terminan en 2023.
 - **Inflación.** Comparar pesos de fechas distintas sin ajustar lleva a conclusiones falsas: `ajustar_por_inflacion` usa el IPC nacional del INDEC (desde diciembre de 2016).
