@@ -1,4 +1,4 @@
-import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { buildUrl, fetchJson } from "./http.js";
 import { leerArchivo } from "./archivos.js";
@@ -120,7 +120,7 @@ const server = new McpServer(
   {
     name: "datosgobar",
     title: "datos.gob.ar",
-    version: "0.2.0",
+    version: "0.3.0",
     websiteUrl: "https://www.florenciaux.com/mcp-datosgobar",
     icons: [
       { src: `${ICONO_BASE}/icon.svg`, mimeType: "image/svg+xml", sizes: ["any"] },
@@ -154,7 +154,7 @@ server.registerTool(
     title: "Listar temas u organismos",
     description:
       "Lista los temas (grupos) u organismos publicadores del portal con su cantidad de datasets. Los valores de 'nombre' sirven como filtro en buscar_datasets.",
-    inputSchema: { tipo: z.enum(["temas", "organismos"]).default("temas") },
+    inputSchema: z.object({ tipo: z.enum(["temas", "organismos"]).default("temas") }),
     annotations: READ_ONLY,
   },
   safe(async ({ tipo }) => {
@@ -174,15 +174,15 @@ server.registerTool(
       "Busca datasets oficiales de Argentina en datos.gob.ar (energía, petróleo y gas, minería, economía, comercio exterior, empleo, salud, educación, transporte, conectividad y más) por texto libre, con filtros opcionales por tema u organismo (usar el 'nombre' que devuelve listar_catalogo). " +
       "Para ver novedades del portal, dejá la consulta vacía y usá orden 'recientes' (fichas actualizadas) o 'creados' (datasets nuevos). " +
       "Ojo: metadata_modificada es la fecha de la ficha, no garantiza que los datos sean nuevos.",
-    inputSchema: {
-      consulta: z.string().default("").describe("Texto a buscar, p. ej. 'precios combustibles' o 'establecimientos de salud'"),
-      tema: z.string().optional().describe("Nombre del grupo/tema, p. ej. 'salud' o 'energia'"),
-      organismo: z.string().optional().describe("Nombre del organismo publicador"),
-      formato: z.string().optional().describe("Formato de recurso, p. ej. 'CSV'"),
-      orden: z.enum(["relevancia", "recientes", "creados"]).default("relevancia"),
-      limite: z.number().int().min(1).max(50).default(10),
-      pagina: z.number().int().min(1).default(1),
-    },
+    inputSchema: z.object({
+          consulta: z.string().default("").describe("Texto a buscar, p. ej. 'precios combustibles' o 'establecimientos de salud'"),
+          tema: z.string().optional().describe("Nombre del grupo/tema, p. ej. 'salud' o 'energia'"),
+          organismo: z.string().optional().describe("Nombre del organismo publicador"),
+          formato: z.string().optional().describe("Formato de recurso, p. ej. 'CSV'"),
+          orden: z.enum(["relevancia", "recientes", "creados"]).default("relevancia"),
+          limite: z.number().int().min(1).max(50).default(10),
+          pagina: z.number().int().min(1).default(1),
+        }),
     annotations: READ_ONLY,
   },
   safe(async ({ consulta, tema, organismo, formato, orden, limite, pagina }) => {
@@ -231,7 +231,7 @@ server.registerTool(
     title: "Ver dataset",
     description:
       "Devuelve el detalle de un dataset: descripción, organismo, licencia, periodicidad, cobertura temporal y la lista de recursos (archivos) con su id, formato y URL.",
-    inputSchema: { id: z.string().describe("id o nombre del dataset (campo 'id' de buscar_datasets)") },
+    inputSchema: z.object({ id: z.string().describe("id o nombre del dataset (campo 'id' de buscar_datasets)") }),
     annotations: READ_ONLY,
   },
   safe(async ({ id }) => {
@@ -284,44 +284,44 @@ server.registerTool(
       "Para obtener información y no filas: 'agrupar_por' + 'medidas' calculan totales, promedios o conteos por grupo (devuelve 'grupos', ordenados por la primera medida), " +
       "y 'solo_ultimo_periodo' (columna de fecha o año) se queda con el período más reciente del archivo. Las dos opciones recorren el archivo completo, hasta max_mb. " +
       "No lee XLS antiguos, PDF ni JSON.",
-    inputSchema: {
-      recurso_id: z.string().optional().describe("id del recurso (de ver_dataset). Preferido."),
-      url: z.string().optional().describe("URL directa del archivo (solo dominios *.gob.ar)"),
-      filas: z.number().int().min(1).max(200).default(15),
-      columnas: z.array(z.string()).optional().describe("Columnas a devolver; por defecto todas"),
-      filtros: z.array(filtroSchema).optional().describe("Se combinan con AND"),
-      contar: z.boolean().default(false),
-      archivo: z.string().optional().describe("Solo ZIP: nombre o parte del nombre del CSV a leer. Por defecto, el primero"),
-      hoja: z.string().optional().describe("Solo XLSX: nombre de la hoja. Por defecto, la primera"),
-      fila_encabezado: z
-        .number()
-        .int()
-        .min(1)
-        .max(1000)
-        .optional()
-        .describe("Solo XLSX: número de fila con los nombres de las columnas, si la planilla tiene títulos arriba. Por defecto, la primera fila con datos"),
-      agrupar_por: z
-        .array(z.string())
-        .max(5)
-        .optional()
-        .describe("Columnas para agrupar, p. ej. ['letra'] o ['codigo_departamento_indec']. Con [] o sin indicar, y con 'medidas', calcula un total general"),
-      medidas: z
-        .array(
-          z.object({
-            operacion: z.enum(["suma", "promedio", "minimo", "maximo", "contar"]),
-            columna: z.string().optional().describe("Columna numérica; no hace falta para 'contar'"),
-          }),
-        )
-        .max(5)
-        .optional()
-        .describe("Qué calcular por grupo, p. ej. [{operacion:'suma', columna:'puestos'}]. Por defecto, contar filas"),
-      orden: z.enum(["mayor", "menor", "grupo"]).default("mayor").describe("Orden de los grupos: por la primera medida (mayor o menor) o por el grupo"),
-      solo_ultimo_periodo: z
-        .string()
-        .optional()
-        .describe("Columna de fecha o año (p. ej. 'fecha' o 'anio'): usa solo las filas del período más reciente. Ideal para 'el último dato disponible'"),
-      max_mb: z.number().min(1).max(limites.maxMb).default(limites.defaultMb),
-    },
+    inputSchema: z.object({
+          recurso_id: z.string().optional().describe("id del recurso (de ver_dataset). Preferido."),
+          url: z.string().optional().describe("URL directa del archivo (solo dominios *.gob.ar)"),
+          filas: z.number().int().min(1).max(200).default(15),
+          columnas: z.array(z.string()).optional().describe("Columnas a devolver; por defecto todas"),
+          filtros: z.array(filtroSchema).optional().describe("Se combinan con AND"),
+          contar: z.boolean().default(false),
+          archivo: z.string().optional().describe("Solo ZIP: nombre o parte del nombre del CSV a leer. Por defecto, el primero"),
+          hoja: z.string().optional().describe("Solo XLSX: nombre de la hoja. Por defecto, la primera"),
+          fila_encabezado: z
+            .number()
+            .int()
+            .min(1)
+            .max(1000)
+            .optional()
+            .describe("Solo XLSX: número de fila con los nombres de las columnas, si la planilla tiene títulos arriba. Por defecto, la primera fila con datos"),
+          agrupar_por: z
+            .array(z.string())
+            .max(5)
+            .optional()
+            .describe("Columnas para agrupar, p. ej. ['letra'] o ['codigo_departamento_indec']. Con [] o sin indicar, y con 'medidas', calcula un total general"),
+          medidas: z
+            .array(
+              z.object({
+                operacion: z.enum(["suma", "promedio", "minimo", "maximo", "contar"]),
+                columna: z.string().optional().describe("Columna numérica; no hace falta para 'contar'"),
+              }),
+            )
+            .max(5)
+            .optional()
+            .describe("Qué calcular por grupo, p. ej. [{operacion:'suma', columna:'puestos'}]. Por defecto, contar filas"),
+          orden: z.enum(["mayor", "menor", "grupo"]).default("mayor").describe("Orden de los grupos: por la primera medida (mayor o menor) o por el grupo"),
+          solo_ultimo_periodo: z
+            .string()
+            .optional()
+            .describe("Columna de fecha o año (p. ej. 'fecha' o 'anio'): usa solo las filas del período más reciente. Ideal para 'el último dato disponible'"),
+          max_mb: z.number().min(1).max(limites.maxMb).default(limites.defaultMb),
+        }),
     annotations: READ_ONLY,
   },
   safe(async ({ recurso_id, url, filas, columnas, filtros, contar, archivo, hoja, fila_encabezado, agrupar_por, medidas, orden, solo_ultimo_periodo, max_mb }) => {
@@ -382,10 +382,10 @@ server.registerTool(
     title: "Buscar series de tiempo",
     description:
       "Busca series de tiempo oficiales de Argentina en la API de Series de Tiempo: producción de petróleo y gas (total y por empresa), energía, minería, exportaciones e importaciones, IPC, tipo de cambio, EMAE, salarios, empleo, entre otras. Devuelve ids para obtener_series.",
-    inputSchema: {
-      consulta: z.string().describe("p. ej. 'ipc nacional nivel general' o 'tipo de cambio'"),
-      limite: z.number().int().min(1).max(50).default(10),
-    },
+    inputSchema: z.object({
+          consulta: z.string().describe("p. ej. 'ipc nacional nivel general' o 'tipo de cambio'"),
+          limite: z.number().int().min(1).max(50).default(10),
+        }),
     annotations: READ_ONLY,
   },
   safe(async ({ consulta, limite }) => {
@@ -418,18 +418,18 @@ server.registerTool(
     title: "Obtener valores de series",
     description:
       "Trae valores de una o más series por id. Permite rango de fechas, últimos N valores, variaciones y cambio de frecuencia. Al agregar por año o trimestre, la API omite el período en curso: si pasa, la respuesta trae aviso_periodo_incompleto.",
-    inputSchema: {
-      ids: z.array(z.string()).min(1).max(10),
-      desde: z.string().optional().describe("YYYY-MM-DD"),
-      hasta: z.string().optional().describe("YYYY-MM-DD"),
-      ultimos: z.number().int().min(1).max(1000).optional().describe("Solo los últimos N valores"),
-      representacion: z
-        .enum(["value", "change", "percent_change", "percent_change_a_year_ago"])
-        .default("value")
-        .describe("value=nivel; percent_change=var. % vs período anterior; percent_change_a_year_ago=var. % interanual"),
-      frecuencia: z.enum(["day", "week", "month", "quarter", "semester", "year"]).optional().describe("Agregar a una frecuencia menor"),
-      agregacion: z.enum(["avg", "sum", "end_of_period", "min", "max"]).optional(),
-    },
+    inputSchema: z.object({
+          ids: z.array(z.string()).min(1).max(10),
+          desde: z.string().optional().describe("YYYY-MM-DD"),
+          hasta: z.string().optional().describe("YYYY-MM-DD"),
+          ultimos: z.number().int().min(1).max(1000).optional().describe("Solo los últimos N valores"),
+          representacion: z
+            .enum(["value", "change", "percent_change", "percent_change_a_year_ago"])
+            .default("value")
+            .describe("value=nivel; percent_change=var. % vs período anterior; percent_change_a_year_ago=var. % interanual"),
+          frecuencia: z.enum(["day", "week", "month", "quarter", "semester", "year"]).optional().describe("Agregar a una frecuencia menor"),
+          agregacion: z.enum(["avg", "sum", "end_of_period", "min", "max"]).optional(),
+        }),
     annotations: READ_ONLY,
   },
   safe(async ({ ids, desde, hasta, ultimos, representacion, frecuencia, agregacion }) => {
@@ -532,12 +532,12 @@ server.registerTool(
       "tipo='actividad': busca en el nomenclador de actividades de AFIP (CLAE a 6, 3 y 2 dígitos, y letra de sector) por palabras como 'panadería' o 'informática', o por código. " +
       "tipo='departamento': busca departamentos/partidos y devuelve el codigo_departamento_indec de esos archivos y el id de Georef. " +
       "Usalo antes de filtrar o agrupar un archivo del CEP XXI, y para mostrar nombres en lugar de códigos.",
-    inputSchema: {
-      tipo: z.enum(["actividad", "departamento"]),
-      buscar: z.string().min(1).describe("Palabras o código, p. ej. 'panaderia', '1071', 'G', 'general san martin'"),
-      provincia: z.string().optional().describe("Solo departamentos: acota a una provincia (nombre)"),
-      max: z.number().int().min(1).max(100).default(15),
-    },
+    inputSchema: z.object({
+          tipo: z.enum(["actividad", "departamento"]),
+          buscar: z.string().min(1).describe("Palabras o código, p. ej. 'panaderia', '1071', 'G', 'general san martin'"),
+          provincia: z.string().optional().describe("Solo departamentos: acota a una provincia (nombre)"),
+          max: z.number().int().min(1).max(100).default(15),
+        }),
     annotations: READ_ONLY,
   },
   safe(async ({ tipo, buscar, provincia, max }) => {
@@ -604,13 +604,13 @@ server.registerTool(
       "Lleva montos en pesos de distintas fechas a pesos de una misma fecha, con el IPC nacional del INDEC (desde diciembre de 2016). " +
       "Usalo siempre antes de comparar salarios, precios o facturación de fechas distintas. " +
       "Las fechas pueden ser mes ('2023-11' o '2023-11-01') o año ('2022', que usa el IPC promedio de ese año).",
-    inputSchema: {
-      valores: z
-        .array(z.object({ fecha: z.string().describe("YYYY-MM, YYYY-MM-DD o YYYY"), valor: z.number() }))
-        .min(1)
-        .max(200),
-      a_fecha: z.string().optional().describe("Fecha de los pesos de destino (YYYY-MM). Por defecto, el último IPC publicado"),
-    },
+    inputSchema: z.object({
+          valores: z
+            .array(z.object({ fecha: z.string().describe("YYYY-MM, YYYY-MM-DD o YYYY"), valor: z.number() }))
+            .min(1)
+            .max(200),
+          a_fecha: z.string().optional().describe("Fecha de los pesos de destino (YYYY-MM). Por defecto, el último IPC publicado"),
+        }),
     annotations: READ_ONLY,
   },
   safe(async ({ valores, a_fecha }) => {
@@ -675,7 +675,7 @@ server.registerTool(
   {
     title: "Ubicar coordenadas",
     description: "Dadas coordenadas, devuelve provincia, departamento y municipio (con sus ids oficiales).",
-    inputSchema: { lat: z.number().min(-90).max(90), lon: z.number().min(-180).max(180) },
+    inputSchema: z.object({ lat: z.number().min(-90).max(90), lon: z.number().min(-180).max(180) }),
     annotations: READ_ONLY,
   },
   safe(async ({ lat, lon }) => {
@@ -699,12 +699,12 @@ server.registerTool(
     title: "Normalizar lugar",
     description:
       "Normaliza nombres de provincias, departamentos, municipios, localidades, calles o direcciones a su forma oficial, con id y centroide. Útil para cruzar datasets que escriben los lugares distinto.",
-    inputSchema: {
-      tipo: z.enum(["provincia", "departamento", "municipio", "localidad", "calle", "direccion"]),
-      nombre: z.string().describe("p. ej. 'cordoba', 'la matanza', 'Av. Corrientes 1500'"),
-      provincia: z.string().optional().describe("Acota la búsqueda a una provincia (nombre o id)"),
-      max: z.number().int().min(1).max(50).default(5),
-    },
+    inputSchema: z.object({
+          tipo: z.enum(["provincia", "departamento", "municipio", "localidad", "calle", "direccion"]),
+          nombre: z.string().describe("p. ej. 'cordoba', 'la matanza', 'Av. Corrientes 1500'"),
+          provincia: z.string().optional().describe("Acota la búsqueda a una provincia (nombre o id)"),
+          max: z.number().int().min(1).max(50).default(5),
+        }),
     annotations: READ_ONLY,
   },
   safe(async ({ tipo, nombre, provincia, max }) => {

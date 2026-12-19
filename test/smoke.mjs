@@ -1,7 +1,6 @@
 // Prueba de humo: levanta el servidor por stdio como lo haría Claude y llama cada herramienta contra las APIs reales.
-import { Client } from "@modelcontextprotocol/sdk/client/index.js";
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
-import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { StdioClientTransport } from "@modelcontextprotocol/client/stdio";
+import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client";
 
 // Con una URL (argumento o MCP_URL) prueba la versión HTTP, local o publicada; sin ella, la versión stdio.
 const remoteUrl = process.argv[2] ?? process.env.MCP_URL;
@@ -11,12 +10,17 @@ const remoteUrl = process.argv[2] ?? process.env.MCP_URL;
 const fueraDeArgentina = process.env.FUERA_DE_ARGENTINA === "1";
 // Archivo de RENAPER que se lee desde la nube; en modo fuera de Argentina se pide por URL para no depender del catálogo.
 const CSV_NOMBRES = "https://datosabiertos.renaper.gob.ar/nombres_propios_frecuentes_anio_sexo_provincia_2012_2023.csv";
-const client = new Client({ name: "smoke-test", version: "0.0.0" });
+const client = new Client({ name: "smoke-test", version: "0.0.0" }, {
+  // MCP_PROTOCOLO=2026 fija el protocolo 2026-07-28 (el que usa claude.ai); MCP_PROTOCOLO=2025 fija el anterior.
+  // Sin la variable, el cliente prueba primero el nuevo y cae al anterior si el servidor no lo ofrece.
+  versionNegotiation: { mode: process.env.MCP_PROTOCOLO === "2026" ? { pin: "2026-07-28" } : process.env.MCP_PROTOCOLO === "2025" ? "legacy" : "auto" },
+});
 await client.connect(
   remoteUrl
     ? new StreamableHTTPClientTransport(new URL(remoteUrl))
     : new StdioClientTransport({ command: process.execPath, args: ["dist/index.js"] }),
 );
+console.log(`Protocolo: ${client.getProtocolEra?.() === "modern" ? "2026-07-28" : "2025"}`);
 console.log("Transporte:", remoteUrl ? `HTTP ${remoteUrl}` : "stdio", fueraDeArgentina ? "(modo fuera de Argentina)" : "");
 
 let failures = 0;
@@ -29,7 +33,7 @@ let ultimosAvisos = "";
 async function call(name, args, { expectError = false, lentoTolerable = false } = {}) {
   const t0 = Date.now();
   // El catálogo anterior tarda hasta 50 s por consulta: más margen que los 60 s por defecto del cliente.
-  const res = await client.callTool({ name, arguments: args }, undefined, { timeout: 120_000 });
+  const res = await client.callTool({ name, arguments: args }, { timeout: 120_000 });
   const text = res.content?.[0]?.text ?? "";
   ultimosAvisos = (res.content ?? []).slice(1).map((c) => c.text ?? "").join("\n");
   const passed = expectError ? res.isError === true : !res.isError;
