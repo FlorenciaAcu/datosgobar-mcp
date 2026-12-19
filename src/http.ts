@@ -1,9 +1,27 @@
-const USER_AGENT = "datosgobar-mcp/0.1 (+https://github.com/FlorenciaAcu/datosgobar-mcp)";
+import { conCache } from "./cache.js";
+
+const USER_AGENT = "datosgobar-mcp/0.2 (+https://github.com/FlorenciaAcu/datosgobar-mcp)";
 
 export class ApiError extends Error {}
 
+export interface OpcionesCache {
+  /** Segundos que se guarda la respuesta. */
+  segundos: number;
+  /** Separa respuestas que dependen de quién consulta (el catálogo cambia fuera de Argentina). */
+  grupo?: string;
+}
+
+/** Como fetchJsonSinCache, pero guarda la respuesta si se pide `cache`. */
+export async function fetchJson<T = any>(url: string, timeoutMs = 30_000, retries = 1, cache?: OpcionesCache): Promise<T> {
+  if (!cache) return fetchJsonSinCache<T>(url, timeoutMs, retries);
+  const texto = await conCache(`${cache.grupo ?? ""}|${url}`, cache.segundos, async () =>
+    JSON.stringify(await fetchJsonSinCache(url, timeoutMs, retries)),
+  );
+  return JSON.parse(texto) as T;
+}
+
 /** GET con timeout y un reintento ante 5xx o timeout (las APIs públicas devuelven 504 con frecuencia). */
-export async function fetchJson<T = any>(url: string, timeoutMs = 30_000, retries = 1): Promise<T> {
+async function fetchJsonSinCache<T = any>(url: string, timeoutMs = 30_000, retries = 1): Promise<T> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {

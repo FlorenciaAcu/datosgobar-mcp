@@ -2,6 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { buildUrl, fetchJson } from "./http.js";
 import { leerArchivo } from "./archivos.js";
+import { fold } from "./csv.js";
 
 const CKAN = "https://datos.gob.ar/api/3/action";
 const SERIES = "https://apis.datos.gob.ar/series/api";
@@ -37,6 +38,43 @@ const AVISO_FUERA_DE_ARGENTINA =
 
 const READ_ONLY = { readOnlyHint: true, openWorldHint: true } as const;
 
+/** Antigüedad de un dato a partir de su fecha o año ("2023", "2023-11" o "2023-11-01"). Avisa si pasa de 12 meses. */
+export function frescura(fecha: unknown, hoy = new Date()): Record<string, unknown> {
+  if (fecha === undefined || fecha === null || fecha === "") return {};
+  const m = /^(\d{4})(?:-(\d{2}))?/.exec(String(fecha).trim());
+  if (!m) return { datos_hasta: fecha };
+  const meses = Math.max(0, (hoy.getUTCFullYear() - Number(m[1])) * 12 + (hoy.getUTCMonth() + 1 - (m[2] ? Number(m[2]) : 12)));
+  return {
+    datos_hasta: fecha,
+    meses_de_antiguedad: meses,
+    ...(meses > 12 && {
+      aviso_antiguedad: `El dato más reciente es de ${fecha} (${meses} meses de antigüedad). Decilo al responder y no lo presentes como la situación actual.`,
+    }),
+  };
+}
+
+// Diccionarios oficiales del CEP XXI (Secretaría de Industria y Comercio), los mismos que usan sus archivos de empleo,
+// salarios y establecimientos. Se guardan en memoria: cambian muy poco.
+const DICCIONARIOS = {
+  actividad: "https://cdn.produccion.gob.ar/cdn-cep/clae_agg.csv",
+  departamento: "https://cdn.produccion.gob.ar/cdn-cep/datos-por-departamento/diccionario_cod_depto.csv",
+} as const;
+const diccionarios = new Map<string, { vence: number; filas: Promise<Record<string, string>[]> }>();
+
+function cargarDiccionario(tipo: keyof typeof DICCIONARIOS, remoto: boolean): Promise<Record<string, string>[]> {
+  const guardado = diccionarios.get(tipo);
+  if (guardado && guardado.vence > Date.now()) return guardado.filas;
+  const filas = leerArchivo({ url: DICCIONARIOS[tipo], filas: 10_000, contar: false, maxBytes: 5e6, timeoutMs: 30_000, remoto }).then((l) =>
+    l.filas.map((f) => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.trim()]))),
+  );
+  filas.catch(() => diccionarios.delete(tipo)); // un error no queda guardado
+  diccionarios.set(tipo, { vence: Date.now() + 24 * 3600 * 1000, filas });
+  return filas;
+}
+
+// IPC nacional, nivel general (INDEC, base diciembre 2016 = 100), mensual.
+const SERIE_IPC = "148.3_INIVELNAL_DICI_M_26";
+
 export interface Limites {
   /** Tope de MB que puede pedir leer_recurso. */
   maxMb: number;
@@ -57,8 +95,28 @@ export const LIMITES_REMOTO: Limites = { maxMb: 50, defaultMb: 20, csvTimeoutMs:
 export function createServer(limites: Limites = LIMITES_LOCAL): McpServer {
 const fueraDeArgentina = limites.remoto && !!limites.paisCliente && limites.paisCliente !== "AR";
 const avisoCatalogo = fueraDeArgentina ? AVISO_FUERA_DE_ARGENTINA : undefined;
+// Tiempo que se guardan las respuestas. El catálogo se separa por origen: fuera de Argentina datos.gob.ar responde otro.
+const CACHE_CATALOGO = { segundos: 3600, grupo: fueraDeArgentina ? "fuera-de-ar" : "ar" };
+const CACHE_SERIES = { segundos: 3 * 3600 };
+const CACHE_GEOREF = { segundos: 24 * 3600 };
+
+/** Ficha en datos.gob.ar del dataset con exactamente ese título, o undefined si no aparece (nunca se arma a ciegas). */
+async function fichaPorTitulo(titulo: string | undefined): Promise<string | undefined> {
+  if (!titulo) return undefined;
+  try {
+    const q = titulo.replace(/[":()[\]{}^~*?\\/!+-]/g, " ");
+    const r = await fetchJson(buildUrl(`${CKAN}/package_search`, { q, rows: 10 }), 10_000, 0, { segundos: 24 * 3600, grupo: CACHE_CATALOGO.grupo });
+    const p = (r.result?.results as any[] | undefined)?.find((x) => fold(x.title ?? "") === fold(titulo));
+    return p ? `${PORTAL}/${p.name}` : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Link de descarga en CSV de la misma consulta a la API de Series de Tiempo. */
+const descargaSeries = (params: Record<string, string | number | undefined>) => buildUrl(`${SERIES}/series/`, { ...params, format: "csv" });
 const server = new McpServer(
-  { name: "datosgobar", version: "0.1.0" },
+  { name: "datosgobar", version: "0.2.0" },
   {
     instructions: [
       "Acceso al portal de datos abiertos del Estado argentino (datos.gob.ar) y a sus APIs.",
@@ -66,7 +124,12 @@ const server = new McpServer(
       "Para indicadores económicos y sociales en el tiempo (IPC, tipo de cambio, actividad, empleo) usar buscar_series → obtener_series: es más rápido y limpio que leer CSV.",
       "Para lugares usar georef_normalizar (nombres → ids y centroides) y georef_ubicar (coordenadas → provincia/departamento/municipio).",
       "La fecha de modificación de un dataset es la de su metadata, no garantiza que los datos estén actualizados: revisar la cobertura temporal real antes de concluir.",
-      "Citar siempre el dataset y el organismo fuente en las respuestas.",
+      "Citar siempre la fuente como link Markdown: [título del dataset](ficha_dataset) y el organismo. Si la respuesta trae 'descarga' o 'descarga_csv', ofrecerlo para bajar los datos. Usar solo los links que vienen en las respuestas: no inventar ni completar URLs.",
+      "Empleo, salarios, empresas y sectores por lugar: los datasets del CEP XXI (Secretaría de Industria y Comercio) por provincia y por departamento. Usar buscar_codigos para traducir actividades (CLAE, letra) y departamentos, y leer_recurso con agrupar_por, medidas y solo_ultimo_periodo para obtener totales del último período sin traer miles de filas.",
+      "Estos datos cubren el empleo registrado (asalariados en blanco): no incluyen el empleo no registrado. Mencionarlo cuando se hable de empleo de un lugar o sector.",
+      "Para comparar montos en pesos de fechas distintas (salarios, precios, facturación), usar ajustar_por_inflacion: con la inflación argentina, comparar pesos corrientes lleva a conclusiones falsas.",
+      "Si una respuesta trae aviso_antiguedad, decir de qué fecha es el dato.",
+      "Visualización: si el resultado es una evolución en el tiempo o una comparación entre categorías y la app permite gráficos, armar uno. Línea para el tiempo, barras para categorías (eje desde cero); sin tortas de muchas partes ni 3D. Mostrar el período pedido completo. En el gráfico o debajo: unidades, fuente con link y fecha de los datos; avisar cortes, cambios de metodología o períodos incompletos. Agregar una o dos líneas de lectura simple, sin conclusiones que los datos no sostengan. Para un dato puntual, alcanza con el número y la fuente.",
       ...(fueraDeArgentina ? [AVISO_FUERA_DE_ARGENTINA + " Si una respuesta usa el catálogo, mencionarlo al usuario."] : []),
     ].join("\n"),
   },
@@ -85,7 +148,7 @@ server.registerTool(
   },
   safe(async ({ tipo }) => {
     const action = tipo === "temas" ? "group_list" : "organization_list";
-    const r = await fetchJson(buildUrl(`${CKAN}/${action}`, { all_fields: true, limit: 1000 }));
+    const r = await fetchJson(buildUrl(`${CKAN}/${action}`, { all_fields: true, limit: 1000 }), 30_000, 1, CACHE_CATALOGO);
     return (r.result as any[])
       .map((g) => ({ nombre: g.name, titulo: g.display_name ?? g.title, datasets: g.package_count }))
       .sort((a, b) => (b.datasets ?? 0) - (a.datasets ?? 0));
@@ -97,13 +160,15 @@ server.registerTool(
   {
     title: "Buscar datasets",
     description:
-      "Busca datasets en datos.gob.ar por texto libre, con filtros opcionales por tema u organismo (usar el 'nombre' que devuelve listar_catalogo).",
+      "Busca datasets en datos.gob.ar por texto libre, con filtros opcionales por tema u organismo (usar el 'nombre' que devuelve listar_catalogo). " +
+      "Para ver novedades del portal, dejá la consulta vacía y usá orden 'recientes' (fichas actualizadas) o 'creados' (datasets nuevos). " +
+      "Ojo: metadata_modificada es la fecha de la ficha, no garantiza que los datos sean nuevos.",
     inputSchema: {
       consulta: z.string().default("").describe("Texto a buscar, p. ej. 'precios combustibles' o 'establecimientos de salud'"),
       tema: z.string().optional().describe("Nombre del grupo/tema, p. ej. 'salud' o 'energia'"),
       organismo: z.string().optional().describe("Nombre del organismo publicador"),
       formato: z.string().optional().describe("Formato de recurso, p. ej. 'CSV'"),
-      orden: z.enum(["relevancia", "recientes"]).default("relevancia"),
+      orden: z.enum(["relevancia", "recientes", "creados"]).default("relevancia"),
       limite: z.number().int().min(1).max(50).default(10),
       pagina: z.number().int().min(1).default(1),
     },
@@ -123,8 +188,12 @@ server.registerTool(
         fq,
         rows: limite,
         start: (pagina - 1) * limite,
-        sort: orden === "recientes" ? "metadata_modified desc" : "score desc, metadata_modified desc",
+        sort:
+          orden === "recientes" ? "metadata_modified desc" : orden === "creados" ? "metadata_created desc" : "score desc, metadata_modified desc",
       }),
+      30_000,
+      1,
+      CACHE_CATALOGO,
     );
     return {
       total: r.result.count,
@@ -138,7 +207,8 @@ server.registerTool(
         formatos: [...new Set((p.resources ?? []).map((x: any) => (x.format || "?").toUpperCase()))],
         recursos: (p.resources ?? []).length,
         metadata_modificada: p.metadata_modified?.slice(0, 10),
-        url: `${PORTAL}/${p.name}`,
+        creado: p.metadata_created?.slice(0, 10),
+        ficha_dataset: `${PORTAL}/${p.name}`,
       })),
     };
   }, avisoCatalogo),
@@ -154,7 +224,7 @@ server.registerTool(
     annotations: READ_ONLY,
   },
   safe(async ({ id }) => {
-    const r = await fetchJson(buildUrl(`${CKAN}/package_show`, { id })).catch((e) => {
+    const r = await fetchJson(buildUrl(`${CKAN}/package_show`, { id }), 30_000, 1, CACHE_CATALOGO).catch((e) => {
       throw new Error(`No encontré el dataset '${id}'. Usá buscar_datasets para obtener el id exacto. (${e.message})`);
     });
     const p = r.result;
@@ -171,13 +241,13 @@ server.registerTool(
       cobertura_temporal: p.temporal ?? extras.temporal,
       emitido: p.issued ?? extras.issued,
       metadata_modificada: p.metadata_modified?.slice(0, 10),
-      url: `${PORTAL}/${p.name}`,
+      ficha_dataset: `${PORTAL}/${p.name}`,
       recursos: (p.resources ?? []).map((x: any) => ({
         id: x.id,
         nombre: x.name,
         formato: (x.format || "").toUpperCase(),
         descripcion: trunc(x.description, 300),
-        url: x.url,
+        descarga: x.url,
         modificado: (x.last_modified ?? x.modified ?? x.created ?? "").slice(0, 10) || undefined,
         tamano_bytes: x.size ?? undefined,
       })),
@@ -200,6 +270,8 @@ server.registerTool(
       "Los CSV, también dentro de un ZIP, se leen en streaming sin bajarlos completos; los XLSX se bajan completos hasta max_mb. " +
       "Primero llamalo con pocas filas para ver las columnas; después filtrá. Con contar=true recorre el archivo (hasta max_mb) para contar coincidencias. " +
       "En un ZIP con varios archivos, la respuesta trae archivos_en_zip: elegí uno con 'archivo'. En un XLSX con varias hojas, trae hojas: elegí una con 'hoja'. " +
+      "Para obtener información y no filas: 'agrupar_por' + 'medidas' calculan totales, promedios o conteos por grupo (devuelve 'grupos', ordenados por la primera medida), " +
+      "y 'solo_ultimo_periodo' (columna de fecha o año) se queda con el período más reciente del archivo. Las dos opciones recorren el archivo completo, hasta max_mb. " +
       "No lee XLS antiguos, PDF ni JSON.",
     inputSchema: {
       recurso_id: z.string().optional().describe("id del recurso (de ver_dataset). Preferido."),
@@ -217,16 +289,42 @@ server.registerTool(
         .max(1000)
         .optional()
         .describe("Solo XLSX: número de fila con los nombres de las columnas, si la planilla tiene títulos arriba. Por defecto, la primera fila con datos"),
+      agrupar_por: z
+        .array(z.string())
+        .max(5)
+        .optional()
+        .describe("Columnas para agrupar, p. ej. ['letra'] o ['codigo_departamento_indec']. Con [] o sin indicar, y con 'medidas', calcula un total general"),
+      medidas: z
+        .array(
+          z.object({
+            operacion: z.enum(["suma", "promedio", "minimo", "maximo", "contar"]),
+            columna: z.string().optional().describe("Columna numérica; no hace falta para 'contar'"),
+          }),
+        )
+        .max(5)
+        .optional()
+        .describe("Qué calcular por grupo, p. ej. [{operacion:'suma', columna:'puestos'}]. Por defecto, contar filas"),
+      orden: z.enum(["mayor", "menor", "grupo"]).default("mayor").describe("Orden de los grupos: por la primera medida (mayor o menor) o por el grupo"),
+      solo_ultimo_periodo: z
+        .string()
+        .optional()
+        .describe("Columna de fecha o año (p. ej. 'fecha' o 'anio'): usa solo las filas del período más reciente. Ideal para 'el último dato disponible'"),
       max_mb: z.number().min(1).max(limites.maxMb).default(limites.defaultMb),
     },
     annotations: READ_ONLY,
   },
-  safe(async ({ recurso_id, url, filas, columnas, filtros, contar, archivo, hoja, fila_encabezado, max_mb }) => {
+  safe(async ({ recurso_id, url, filas, columnas, filtros, contar, archivo, hoja, fila_encabezado, agrupar_por, medidas, orden, solo_ultimo_periodo, max_mb }) => {
+    const sinColumna = (medidas ?? []).find((m) => m.operacion !== "contar" && !m.columna);
+    if (sinColumna) throw new Error(`La medida '${sinColumna.operacion}' necesita una columna numérica, p. ej. {operacion:'${sinColumna.operacion}', columna:'puestos'}.`);
+    const agrupar =
+      agrupar_por?.length || medidas?.length
+        ? { por: agrupar_por ?? [], medidas: medidas?.length ? medidas : [{ operacion: "contar" as const }], orden }
+        : undefined;
     let target = url;
     let formato: string | undefined;
     let meta: Record<string, unknown> = {};
     if (recurso_id) {
-      const r = await fetchJson(buildUrl(`${CKAN}/resource_show`, { id: recurso_id }));
+      const r = await fetchJson(buildUrl(`${CKAN}/resource_show`, { id: recurso_id }), 30_000, 1, CACHE_CATALOGO);
       const res = r.result;
       const fmt: string = (res.format || "").toUpperCase();
       formato = fmt;
@@ -234,7 +332,7 @@ server.registerTool(
         throw new Error(`El recurso es ${formato}; se leen CSV, XLSX y ZIP con CSV adentro. Buscá otro recurso del mismo dataset en uno de esos formatos.`);
       }
       target = res.url;
-      meta = { recurso: res.name, formato, url: res.url };
+      meta = { recurso: res.name, formato, ficha_dataset: res.package_id ? `${PORTAL}/${res.package_id}` : undefined };
     }
     if (!target) throw new Error("Indicá recurso_id o url.");
     const lectura = await leerArchivo({
@@ -247,11 +345,21 @@ server.registerTool(
       columnas,
       filtros,
       contar,
+      agrupar,
+      soloUltimo: solo_ultimo_periodo,
       maxBytes: max_mb * 1e6,
       timeoutMs: limites.csvTimeoutMs,
       remoto: limites.remoto,
     });
-    return { ...meta, ...lectura };
+    // Con agrupación, las filas sueltas no aportan: se omiten para que la respuesta sea corta.
+    const { filas: filasLeidas, ...resto } = lectura;
+    return {
+      ...meta,
+      descarga: target,
+      ...resto,
+      ...(agrupar ? {} : { filas: filasLeidas }),
+      ...(lectura.periodo ? frescura(lectura.periodo) : {}),
+    };
   }),
 );
 
@@ -271,9 +379,12 @@ server.registerTool(
   },
   safe(async ({ consulta, limite }) => {
     // Pido de más y dejo las discontinuadas al final: la API las rankea primero con frecuencia.
-    const r = await fetchJson(buildUrl(`${SERIES}/search/`, { q: consulta, limit: Math.min(100, limite * 3) }), 40_000, 2);
+    const r = await fetchJson(buildUrl(`${SERIES}/search/`, { q: consulta, limit: Math.min(100, limite * 3) }), 40_000, 2, CACHE_SERIES);
     const isDisc = (s: any) => /discontinuada/i.test(s.dataset?.title ?? "");
-    const sorted = [...(r.data as any[])].sort((a, b) => Number(isDisc(a)) - Number(isDisc(b))).slice(0, limite);
+    // Una serie sin datos en los últimos 18 meses probablemente dejó de actualizarse: va después de las vigentes.
+    const isVieja = (s: any) => ((frescura(s.field?.time_index_end).meses_de_antiguedad as number | undefined) ?? 0) > 18;
+    const peso = (s: any) => Number(isDisc(s)) * 2 + Number(isVieja(s));
+    const sorted = [...(r.data as any[])].sort((a, b) => peso(a) - peso(b)).slice(0, limite);
     return sorted.map((s) => ({
       id: s.field.id,
       descripcion: s.field.description,
@@ -283,7 +394,9 @@ server.registerTool(
       hasta: s.field.time_index_end,
       dataset: s.dataset?.title,
       fuente: s.dataset?.source,
+      descarga_csv: descargaSeries({ ids: s.field.id }),
       discontinuada: isDisc(s) || undefined,
+      desactualizada: (!isDisc(s) && isVieja(s)) || undefined,
     }));
   }),
 );
@@ -328,6 +441,7 @@ server.registerTool(
       }),
       40_000,
       2,
+      CACHE_SERIES,
     );
     let datos = [...(r.data as (string | number | null)[][])].reverse();
 
@@ -350,23 +464,180 @@ server.registerTool(
     }
 
     const metas = (r.meta as any[]).slice(1);
+    const fichas = await Promise.all(metas.map((m) => fichaPorTitulo(m.dataset?.title)));
     const truncado = !ultimos && r.count > (r.data as unknown[]).length;
     return {
       ...(truncado && { aviso: `Se devolvieron los ${datos.length} valores más recientes de ${r.count}. Usá 'desde'/'hasta' o 'frecuencia' para acotar.` }),
       ...(computed && { nota: "Variación calculada por este servidor a partir de los valores de nivel (proporción: 0.31 = 31%)." }),
-      datos_hasta: datos.at(-1)?.[0],
+      ...(hasta ? { datos_hasta: datos.at(-1)?.[0] } : frescura(datos.at(-1)?.[0])),
       series: metas.map((m, i) => ({
         id: ids[i],
         descripcion: m.field?.description,
         unidades: m.field?.units,
         dataset: m.dataset?.title,
         fuente: m.dataset?.source,
+        ficha_dataset: fichas[i],
       })),
+      descarga_csv: descargaSeries({
+        ids: ids.join(","),
+        start_date: desde,
+        end_date: hasta,
+        ...(ultimos && !computed ? { last: ultimos } : {}),
+        collapse: frecuencia,
+        collapse_aggregation: agregacion,
+      }),
       frecuencia: r.meta?.[0]?.frequency,
       representacion,
       columnas: ["fecha", ...ids],
       datos,
       total_disponible: r.count,
+    };
+  }),
+);
+
+// ---------- Inteligencia: códigos e inflación ----------
+
+server.registerTool(
+  "buscar_codigos",
+  {
+    title: "Buscar códigos de actividad o departamento",
+    description:
+      "Traduce entre palabras y los códigos que usan los datos de empleo, salarios y establecimientos (CEP XXI). " +
+      "tipo='actividad': busca en el nomenclador de actividades de AFIP (CLAE a 6, 3 y 2 dígitos, y letra de sector) por palabras como 'panadería' o 'informática', o por código. " +
+      "tipo='departamento': busca departamentos/partidos y devuelve el codigo_departamento_indec de esos archivos y el id de Georef. " +
+      "Usalo antes de filtrar o agrupar un archivo del CEP XXI, y para mostrar nombres en lugar de códigos.",
+    inputSchema: {
+      tipo: z.enum(["actividad", "departamento"]),
+      buscar: z.string().min(1).describe("Palabras o código, p. ej. 'panaderia', '1071', 'G', 'general san martin'"),
+      provincia: z.string().optional().describe("Solo departamentos: acota a una provincia (nombre)"),
+      max: z.number().int().min(1).max(100).default(15),
+    },
+    annotations: READ_ONLY,
+  },
+  safe(async ({ tipo, buscar, provincia, max }) => {
+    const filas = await cargarDiccionario(tipo, limites.remoto);
+    const q = fold(buscar);
+    const palabras = q.split(/\s+/).filter(Boolean);
+    const esCodigo = /^[a-z]$|^\d+$/.test(q);
+    const codigos = tipo === "actividad" ? ["clae6", "clae3", "clae2", "letra"] : ["codigo_departamento_indec"];
+    const prov = provincia ? fold(provincia) : undefined;
+    const coinciden = filas.filter((f) => {
+      if (prov && !fold(f.nombre_provincia_indec ?? "").includes(prov)) return false;
+      if (esCodigo) return codigos.some((c) => fold(f[c] ?? "") === q || fold(f[c] ?? "").replace(/^0+/, "") === q.replace(/^0+/, ""));
+      const texto = fold(Object.values(f).join(" "));
+      return palabras.every((p) => texto.includes(p));
+    });
+    if (!coinciden.length) {
+      throw new Error(
+        tipo === "actividad"
+          ? `No encontré actividades con '${buscar}'. El nomenclador usa términos formales: probá con otra palabra (p. ej. 'informática' en vez de 'software', 'comidas' en vez de 'restaurante') o con una sola palabra.`
+          : `No encontré el departamento '${buscar}'. Si es una ciudad, buscá su departamento con georef_normalizar (tipo 'localidad' o 'municipio') y usá ese nombre.`,
+      );
+    }
+    const resultados =
+      tipo === "actividad"
+        ? coinciden.map((f) => ({
+            clae6: f.clae6,
+            actividad: f.clae6_desc,
+            clae3: f.clae3,
+            grupo: f.clae3_desc,
+            clae2: f.clae2,
+            rama: f.clae2_desc,
+            letra: f.letra,
+            sector: f.letra_desc,
+          }))
+        : coinciden.map((f) => ({
+            codigo_departamento_indec: f.codigo_departamento_indec,
+            departamento: f.nombre_departamento_indec,
+            provincia: f.nombre_provincia_indec,
+            id_provincia_indec: f.id_provincia_indec,
+            id_georef: f.codigo_departamento_indec === "2000" ? undefined : f.codigo_departamento_indec.padStart(5, "0"),
+          }));
+    return {
+      total: resultados.length,
+      resultados: resultados.slice(0, max),
+      fuente: "CEP XXI, Secretaría de Industria y Comercio (diccionarios de sus datasets en datos.gob.ar)",
+      ficha_dataset:
+        tipo === "actividad"
+          ? `${PORTAL}/puestos-de-trabajo-asalariados-registrados-por-provincia-y-sector-de-actividad`
+          : `${PORTAL}/salarios-por-departamento-partido-y-sector-de-actividad`,
+      descarga: DICCIONARIOS[tipo],
+      nota:
+        tipo === "actividad"
+          ? "En los archivos del CEP XXI, 'letra' es el sector (p. ej. G = comercio) y 'clae2' la rama. Los códigos de 6 dígitos solo están en los datos de establecimientos."
+          : "En los archivos del CEP XXI el código va sin cero inicial (6007) y CABA usa el código ficticio 2000, sin desagregar por comuna. Georef usa 5 dígitos (06007).",
+    };
+  }),
+);
+
+server.registerTool(
+  "ajustar_por_inflacion",
+  {
+    title: "Ajustar montos por inflación",
+    description:
+      "Lleva montos en pesos de distintas fechas a pesos de una misma fecha, con el IPC nacional del INDEC (desde diciembre de 2016). " +
+      "Usalo siempre antes de comparar salarios, precios o facturación de fechas distintas. " +
+      "Las fechas pueden ser mes ('2023-11' o '2023-11-01') o año ('2022', que usa el IPC promedio de ese año).",
+    inputSchema: {
+      valores: z
+        .array(z.object({ fecha: z.string().describe("YYYY-MM, YYYY-MM-DD o YYYY"), valor: z.number() }))
+        .min(1)
+        .max(200),
+      a_fecha: z.string().optional().describe("Fecha de los pesos de destino (YYYY-MM). Por defecto, el último IPC publicado"),
+    },
+    annotations: READ_ONLY,
+  },
+  safe(async ({ valores, a_fecha }) => {
+    const r = await fetchJson(
+      buildUrl(`${SERIES}/series/`, { ids: SERIE_IPC, limit: 1000, format: "json", metadata: "none" }),
+      40_000,
+      2,
+      CACHE_SERIES,
+    );
+    const ipc = new Map<string, number>();
+    for (const [fecha, v] of r.data as [string, number | null][]) if (typeof v === "number") ipc.set(fecha.slice(0, 7), v);
+    const meses = [...ipc.keys()].sort();
+    const [primero, ultimo] = [meses[0], meses.at(-1)!];
+    const promedioAnual = (anio: string) => {
+      const vals = meses.filter((m) => m.startsWith(anio + "-")).map((m) => ipc.get(m)!);
+      return vals.length === 12 ? vals.reduce((a, b) => a + b, 0) / 12 : undefined;
+    };
+    const indice = (fecha: string): { valor?: number; nota?: string } => {
+      const t = fecha.trim();
+      if (/^\d{4}$/.test(t)) {
+        const v = promedioAnual(t);
+        return v ? { valor: v } : { nota: `No hay IPC de los 12 meses de ${t} (la serie va de ${primero} a ${ultimo}).` };
+      }
+      const mes = t.slice(0, 7);
+      if (!/^\d{4}-\d{2}$/.test(mes)) return { nota: `Fecha no válida: '${fecha}'. Usá YYYY-MM o YYYY.` };
+      if (mes < primero) return { nota: `El IPC nacional empieza en ${primero}; no se puede ajustar ${mes}.` };
+      if (mes > ultimo) return { valor: ipc.get(ultimo), nota: `Todavía no hay IPC de ${mes}: se usó el último publicado (${ultimo}).` };
+      return { valor: ipc.get(mes) };
+    };
+    const destinoFecha = a_fecha ? a_fecha.slice(0, 7) : ultimo;
+    const destino = indice(destinoFecha);
+    if (destino.valor === undefined) throw new Error(destino.nota ?? "No se pudo determinar el IPC de destino.");
+    const resultados = valores.map(({ fecha, valor }) => {
+      const origen = indice(fecha);
+      if (origen.valor === undefined) return { fecha, valor_original: valor, valor_ajustado: null, nota: origen.nota };
+      const factor = destino.valor! / origen.valor;
+      return {
+        fecha,
+        valor_original: valor,
+        valor_ajustado: Math.round(valor * factor * 100) / 100,
+        factor: Math.round(factor * 10000) / 10000,
+        ...(origen.nota && { nota: origen.nota }),
+      };
+    });
+    return {
+      pesos_de: destinoFecha,
+      ...(destino.nota && { nota_destino: destino.nota }),
+      resultados,
+      metodo: "valor_ajustado = valor_original × IPC(destino) / IPC(fecha). Para un año completo se usa el IPC promedio de sus 12 meses.",
+      fuente: `INDEC, Índice de Precios al Consumidor nacional, nivel general (serie ${SERIE_IPC}, API de Series de Tiempo)`,
+      ficha_dataset: await fichaPorTitulo("Índice de Precios al Consumidor Nacional (IPC). Base diciembre 2016."),
+      descarga_csv: descargaSeries({ ids: SERIE_IPC }),
+      ipc_disponible: { desde: primero, hasta: ultimo },
     };
   }),
 );
@@ -382,7 +653,7 @@ server.registerTool(
     annotations: READ_ONLY,
   },
   safe(async ({ lat, lon }) => {
-    const r = await fetchJson(buildUrl(`${GEOREF}/ubicacion`, { lat, lon }));
+    const r = await fetchJson(buildUrl(`${GEOREF}/ubicacion`, { lat, lon }), 30_000, 1, CACHE_GEOREF);
     return r.ubicacion;
   }),
 );
@@ -412,7 +683,7 @@ server.registerTool(
   },
   safe(async ({ tipo, nombre, provincia, max }) => {
     const [endpoint, param] = GEOREF_TIPOS[tipo];
-    const r = await fetchJson(buildUrl(`${GEOREF}/${endpoint}`, { [param]: nombre, provincia, max, aplanar: true }));
+    const r = await fetchJson(buildUrl(`${GEOREF}/${endpoint}`, { [param]: nombre, provincia, max, aplanar: true }), 30_000, 1, CACHE_GEOREF);
     return { total: r.total, resultados: r[endpoint] };
   }),
 );

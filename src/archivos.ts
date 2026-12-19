@@ -8,6 +8,7 @@ import {
   leerCsvDesde,
   nuevaLectura,
   Tabla,
+  type Agrupacion,
   type Filtro,
   type LecturaCsv,
   type Lector,
@@ -32,6 +33,8 @@ export interface OpcionesArchivo {
   columnas?: string[];
   filtros?: Filtro[];
   contar: boolean;
+  agrupar?: Agrupacion;
+  soloUltimo?: string;
   maxBytes: number;
   timeoutMs?: number;
   remoto?: boolean;
@@ -260,6 +263,7 @@ async function leerZip(lector: Lector, opts: OpcionesArchivo): Promise<Lectura> 
     );
   }
   if (!tabla.header) throw new ApiError(`No se encontró encabezado en ${elegido}.`);
+  tabla.finalizar();
   out.archivo_completo = entradaCompleta;
   return {
     tipo: "zip",
@@ -475,6 +479,7 @@ function leerXlsx(buf: Uint8Array, opts: OpcionesArchivo): Lectura {
   if (error) throw error instanceof ApiError ? error : new ApiError(`No se pudo leer la hoja: ${(error as Error).message ?? error}`);
   if (!encontrada) throw new ApiError(`No encontré la hoja "${hoja.nombre}" dentro del XLSX.`);
   if (!tabla.header) throw new ApiError(`La hoja "${hoja.nombre}" está vacía.`);
+  tabla.finalizar();
   return {
     tipo: "xlsx",
     hoja: hoja.nombre,

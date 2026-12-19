@@ -18,6 +18,11 @@ export interface LecturaCsv {
   codificacion?: string;
   delimitador?: string;
   aviso?: string;
+  /** Con soloUltimo: el período más reciente encontrado (los conteos y grupos se refieren solo a él). */
+  periodo?: string;
+  /** Con agrupar: una fila por grupo con sus medidas, ordenadas. */
+  grupos?: Record<string, string | number | null>[];
+  total_grupos?: number;
 }
 
 /** Lo mínimo de un stream de bytes que usan los lectores: así se le pueden "devolver" bytes ya leídos. */
@@ -26,12 +31,39 @@ export interface Lector {
   cancel(): Promise<void>;
 }
 
+export type Operacion = "suma" | "promedio" | "minimo" | "maximo" | "contar";
+export interface Medida {
+  operacion: Operacion;
+  /** Obligatoria salvo para "contar". */
+  columna?: string;
+}
+export interface Agrupacion {
+  por: string[];
+  medidas: Medida[];
+  /** Orden por la primera medida (por defecto, de mayor a menor) o por las columnas del grupo. */
+  orden?: "mayor" | "menor" | "grupo";
+}
+
 export interface OpcionesTabla {
   filas: number;
   columnas?: string[];
   filtros?: Filtro[];
   contar: boolean;
+  agrupar?: Agrupacion;
+  /** Columna de período (fecha o año): solo cuenta las filas del período más reciente. */
+  soloUltimo?: string;
 }
+
+interface Acumulado {
+  claves: string[];
+  n: number;
+  suma: number[];
+  cuenta: number[];
+  min: (number | null)[];
+  max: (number | null)[];
+}
+
+export const nombreMedida = (m: Medida) => (m.operacion === "contar" ? "cantidad_filas" : `${m.operacion}_${m.columna}`);
 
 const MAX_CELL = 300;
 
@@ -116,7 +148,7 @@ function detectDelimiter(firstLine: string): string {
   return best;
 }
 
-function toNumber(v: string): number | null {
+export function toNumber(v: string): number | null {
   const t = v.trim();
   if (!t) return null;
   // Acepta "1234.5", "1234,5" y "1.234,5".
@@ -171,6 +203,9 @@ export function nuevaLectura(): LecturaCsv {
  */
 export class Tabla {
   header: string[] | null = null;
+  private ultimo: string | null = null;
+  private acumulados = new Map<string, Acumulado>();
+  private noNumericos = 0;
   constructor(
     private readonly o: OpcionesTabla,
     private readonly out: LecturaCsv,
@@ -189,6 +224,13 @@ export class Tabla {
       }
       const missingF = filtros.map((f) => f.columna).filter((c) => !header.includes(c));
       if (missingF.length) throw new ApiError(`Filtro sobre columnas inexistentes: ${missingF.join(", ")}. Disponibles: ${header.join(", ")}`);
+      const usadas = [
+        ...(this.o.agrupar?.por ?? []),
+        ...(this.o.agrupar?.medidas ?? []).map((m) => m.columna).filter((c): c is string => !!c),
+        ...(this.o.soloUltimo ? [this.o.soloUltimo] : []),
+      ];
+      const missingA = [...new Set(usadas.filter((c) => !header.includes(c)))];
+      if (missingA.length) throw new ApiError(`Columnas inexistentes para agrupar o elegir período: ${missingA.join(", ")}. Disponibles: ${header.join(", ")}`);
       return false;
     }
     if (rec.length === 1 && rec[0] === "") return false; // línea vacía
@@ -196,7 +238,22 @@ export class Tabla {
     const row: Record<string, string> = {};
     this.header.forEach((h, i) => (row[h] = rec[i] ?? ""));
     if (!matches(row, filtros)) return false;
+    if (this.o.soloUltimo) {
+      // Los archivos del portal suelen venir ordenados por fecha: al aparecer un período más nuevo se descarta lo anterior.
+      const p = (row[this.o.soloUltimo] ?? "").trim();
+      if (this.ultimo === null || p > this.ultimo) {
+        this.ultimo = p;
+        this.out.periodo = p;
+        this.out.coincidencias = 0;
+        this.out.filas = [];
+        this.acumulados.clear();
+      } else if (p < this.ultimo) return false;
+    }
     this.out.coincidencias++;
+    if (this.o.agrupar) {
+      this.acumular(row, this.o.agrupar);
+      return false;
+    }
     if (this.out.filas.length < this.o.filas) {
       const cols = this.o.columnas?.length ? this.o.columnas : this.header;
       const picked: Record<string, string> = {};
@@ -206,7 +263,68 @@ export class Tabla {
       }
       this.out.filas.push(picked);
     }
-    return this.out.filas.length >= this.o.filas && !this.o.contar;
+    return this.out.filas.length >= this.o.filas && !this.o.contar && !this.o.soloUltimo;
+  }
+
+  private acumular(row: Record<string, string>, a: Agrupacion) {
+    // Agrupa sin distinguir tildes ni mayúsculas ("Córdoba" y "CORDOBA" son el mismo grupo); muestra la primera forma vista.
+    const claves = a.por.map((c) => (row[c] ?? "").trim());
+    const k = claves.map(fold).join("\u0001");
+    let acc = this.acumulados.get(k);
+    if (!acc) {
+      const n = a.medidas.length;
+      acc = { claves, n: 0, suma: Array(n).fill(0), cuenta: Array(n).fill(0), min: Array(n).fill(null), max: Array(n).fill(null) };
+      this.acumulados.set(k, acc);
+    }
+    acc.n++;
+    a.medidas.forEach((m, i) => {
+      if (m.operacion === "contar" || !m.columna) return;
+      const v = toNumber(row[m.columna] ?? "");
+      if (v === null) {
+        if ((row[m.columna] ?? "").trim() !== "") this.noNumericos++;
+        return;
+      }
+      acc.suma[i] += v;
+      acc.cuenta[i]++;
+      acc.min[i] = acc.min[i] === null ? v : Math.min(acc.min[i]!, v);
+      acc.max[i] = acc.max[i] === null ? v : Math.max(acc.max[i]!, v);
+    });
+  }
+
+  /** Cierra la lectura: arma los grupos. Llamar una vez, después del último registro. */
+  finalizar() {
+    const a = this.o.agrupar;
+    if (!a) return;
+    const redondear = (x: number) => Math.round(x * 100) / 100;
+    const grupos = [...this.acumulados.values()].map((acc) => {
+      const g: Record<string, string | number | null> = {};
+      a.por.forEach((c, i) => (g[c] = acc.claves[i]));
+      a.medidas.forEach((m, i) => {
+        const nombre = nombreMedida(m);
+        if (m.operacion === "contar") g[nombre] = acc.n;
+        else if (m.operacion === "suma") g[nombre] = acc.cuenta[i] ? redondear(acc.suma[i]) : null;
+        else if (m.operacion === "promedio") g[nombre] = acc.cuenta[i] ? redondear(acc.suma[i] / acc.cuenta[i]) : null;
+        else if (m.operacion === "minimo") g[nombre] = acc.min[i];
+        else g[nombre] = acc.max[i];
+      });
+      return g;
+    });
+    const primera = nombreMedida(a.medidas[0]);
+    const orden = a.orden ?? "mayor";
+    grupos.sort((x, y) => {
+      if (orden === "grupo") return a.por.map((c) => String(x[c]).localeCompare(String(y[c]), "es", { numeric: true })).find((d) => d !== 0) ?? 0;
+      const vx = (x[primera] as number | null) ?? -Infinity;
+      const vy = (y[primera] as number | null) ?? -Infinity;
+      return orden === "mayor" ? vy - vx : vx - vy;
+    });
+    this.out.total_grupos = grupos.length;
+    this.out.grupos = grupos.slice(0, this.o.filas);
+    if (grupos.length > this.o.filas) {
+      this.out.aviso = [this.out.aviso, `Se muestran ${this.o.filas} de ${grupos.length} grupos. Subí 'filas' para ver más.`].filter(Boolean).join(" ");
+    }
+    if (this.noNumericos) {
+      this.out.aviso = [this.out.aviso, `${this.noNumericos} celdas no numéricas se omitieron en los cálculos.`].filter(Boolean).join(" ");
+    }
   }
 }
 
@@ -343,5 +461,6 @@ export async function leerCsvDesde(
   }
   await reader.cancel().catch(() => {});
   if (!tabla.header) throw new ApiError("No se encontró encabezado en el archivo.");
+  tabla.finalizar();
   return out;
 }

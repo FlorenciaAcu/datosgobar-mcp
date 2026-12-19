@@ -127,7 +127,7 @@ check(filtrado?.archivo_completo === true, "leer_recurso: leyó el archivo compl
 
 // El CSV de nombres se compara con el archivo original descargado directo de RENAPER.
 if (usaNombres && filtrado) {
-  const crudo = await (await fuente(filtrado.url ?? recurso.url)).text();
+  const crudo = await (await fuente(filtrado.descarga ?? recurso.url)).text();
   const [cab, ...lineas] = crudo.trim().split(/\r?\n/);
   const cols = cab.split(",");
   const filas = lineas.map((l) => Object.fromEntries(l.split(",").map((v, k) => [cols[k], v])));
@@ -222,6 +222,128 @@ const e5 = await call("leer_recurso", { url: XLS_VIEJO, filas: 1 }, { expectErro
 check(/Excel antigua/.test(e5 ?? ""), "error de XLS viejo: explica que no se lee y que se busque otro formato");
 const e6 = await call("leer_recurso", { url: ZIP_CENSO, archivo: "no-existe" }, { expectError: true });
 check(/vivienda/.test(e6 ?? ""), "error de archivo inexistente en el ZIP: lista los archivos que trae");
+
+// ---------- Inteligencia: agrupar, último período, códigos, inflación y antigüedad ----------
+
+// Agrupar un ZIP del Censo y comparar cada suma con el mismo CSV descomprimido acá.
+const agrupado = await call("leer_recurso", {
+  url: ZIP_CENSO,
+  archivo: "vivienda",
+  agrupar_por: ["cod_variable"],
+  medidas: [{ operacion: "suma", columna: "cantidad" }, { operacion: "contar" }],
+  filas: 200,
+});
+if (agrupado) {
+  const { unzipSync } = await import("fflate");
+  const crudoZip = new Uint8Array(await (await fuente(ZIP_CENSO)).arrayBuffer());
+  const csv = new TextDecoder().decode(Object.values(unzipSync(crudoZip, { filter: (f) => f.name === agrupado.archivo }))[0]);
+  const [cabZ, ...lineasZ] = csv.trim().split(/\r?\n/);
+  const colsZ = cabZ.split(",");
+  // 'categoria' puede traer comas entre comillas: cod_variable va antes y cantidad es la última columna, así que se toman por posición.
+  const iVar = colsZ.indexOf("cod_variable");
+  if (colsZ.at(-1) !== "cantidad") throw new Error("La última columna del CSV del Censo ya no es 'cantidad'");
+  const esperado = new Map();
+  for (const l of lineasZ) {
+    const c = l.split(",");
+    const g = esperado.get(c[iVar]) ?? { suma: 0, n: 0 };
+    g.suma += Number(c.at(-1));
+    g.n++;
+    esperado.set(c[iVar], g);
+  }
+  check(agrupado.total_grupos === esperado.size, `agrupar: cantidad de grupos = la del original (${esperado.size})`);
+  check(
+    agrupado.grupos.every((g) => esperado.get(g.cod_variable)?.suma === g.suma_cantidad && esperado.get(g.cod_variable)?.n === g.cantidad_filas),
+    "agrupar: cada suma y cada conteo coinciden con el original",
+  );
+  check(agrupado.grupos.every((g, k, a) => k === 0 || a[k - 1].suma_cantidad >= g.suma_cantidad), "agrupar: los grupos vienen ordenados de mayor a menor");
+  check(!("filas" in agrupado), "agrupar: no devuelve filas sueltas");
+}
+
+// Último período: nombres de RENAPER (2012-2023), Córdoba, suma por sexo solo del año más reciente.
+const ultimoAnio = await call("leer_recurso", {
+  url: CSV_NOMBRES,
+  filtros: [{ columna: "nombre_provincia", operador: "igual", valor: "Córdoba" }],
+  solo_ultimo_periodo: "anio",
+  agrupar_por: ["sexo"],
+  medidas: [{ operacion: "suma", columna: "cantidad" }],
+  max_mb: 50,
+});
+if (ultimoAnio) {
+  const crudoN = await (await fuente(CSV_NOMBRES)).text();
+  const [cabN, ...lineasN] = crudoN.trim().split(/\r?\n/);
+  const colsN = cabN.split(",");
+  const filasN = lineasN.map((l) => Object.fromEntries(l.split(",").map((v, k) => [colsN[k], v]))).filter((r) => sinTildes(r.nombre_provincia) === "cordoba");
+  const maxAnio = filasN.reduce((m, r) => (r.anio > m ? r.anio : m), "");
+  const porSexo = new Map();
+  for (const r of filasN.filter((r) => r.anio === maxAnio)) porSexo.set(r.sexo, (porSexo.get(r.sexo) ?? 0) + Number(r.cantidad));
+  check(ultimoAnio.periodo === maxAnio, `último período: es ${maxAnio}`);
+  check(ultimoAnio.grupos.every((g) => porSexo.get(g.sexo) === g.suma_cantidad), "último período: las sumas por sexo coinciden con el original");
+  check(typeof ultimoAnio.meses_de_antiguedad === "number", "último período: informa la antigüedad del dato");
+}
+
+// Códigos: actividades por palabra y por letra, y departamentos con su id de Georef.
+const panaderia = await call("buscar_codigos", { tipo: "actividad", buscar: "panaderia" });
+check(panaderia?.resultados?.some((r) => /panader/i.test(sinTildes(r.actividad))), "buscar_codigos: 'panaderia' encuentra actividades de panadería");
+const letraG = await call("buscar_codigos", { tipo: "actividad", buscar: "G", max: 1 });
+check(/comercio/i.test(letraG?.resultados?.[0]?.sector ?? ""), "buscar_codigos: la letra G es comercio");
+const depto = await call("buscar_codigos", { tipo: "departamento", buscar: "adolfo alsina", provincia: "buenos aires" });
+check(depto?.resultados?.[0]?.codigo_departamento_indec === "6007" && depto?.resultados?.[0]?.id_georef === "06007", "buscar_codigos: Adolfo Alsina (Buenos Aires) es 6007 en el CEP y 06007 en Georef");
+const sinCodigo = await call("buscar_codigos", { tipo: "actividad", buscar: "zzzz inexistente" }, { expectError: true });
+check(/otra palabra/.test(sinCodigo ?? ""), "buscar_codigos: sin resultados, sugiere cómo buscar");
+
+// Inflación: 100 pesos del primer mes de la muestra llevados al último deben dar 100 × IPC(último) / IPC(primero).
+if (nivel?.datos?.length) {
+  const [f0, v0] = nivel.datos[0];
+  const [f1, v1] = nivel.datos.at(-1);
+  const ajuste = await call("ajustar_por_inflacion", { valores: [{ fecha: f0, valor: 100 }, { fecha: "2017", valor: 100 }], a_fecha: f1 });
+  const esperadoAjuste = Math.round(((100 * v1) / v0) * 100) / 100;
+  check(ajuste?.resultados?.[0]?.valor_ajustado === esperadoAjuste, `ajustar_por_inflacion: 100 pesos de ${f0} = ${esperadoAjuste} de ${f1}`);
+  check(ajuste?.resultados?.[1]?.valor_ajustado > 100, "ajustar_por_inflacion: acepta un año completo (IPC promedio)");
+  const viejo = await call("ajustar_por_inflacion", { valores: [{ fecha: "2010-01", valor: 100 }] });
+  check(viejo?.resultados?.[0]?.valor_ajustado === null && /empieza/.test(viejo?.resultados?.[0]?.nota ?? ""), "ajustar_por_inflacion: antes del IPC explica por qué no ajusta");
+  check(typeof nivel.meses_de_antiguedad === "number", "obtener_series: informa la antigüedad del último dato");
+}
+
+// Novedades del portal: datasets creados recientemente, con su fecha de creación.
+const nuevos = await call("buscar_datasets", { orden: "creados", limite: 3 }, { lentoTolerable: true });
+if (nuevos !== undefined) check(nuevos?.resultados?.length > 0 && nuevos.resultados.every((r) => r.creado), "buscar_datasets: lista novedades con su fecha de creación");
+
+// ---------- Links de fuente: todos de *.gob.ar y todos abren ----------
+
+const CLAVES_LINK = ["ficha_dataset", "descarga", "descarga_csv"];
+function linksDe(obj, out = []) {
+  if (Array.isArray(obj)) obj.forEach((x) => linksDe(x, out));
+  else if (obj && typeof obj === "object")
+    for (const [k, v] of Object.entries(obj)) {
+      if (CLAVES_LINK.includes(k) && typeof v === "string") out.push(v);
+      else linksDe(v, out);
+    }
+  return out;
+}
+async function abre(url) {
+  for (const method of ["HEAD", "GET"]) {
+    try {
+      const r = await fetch(url, { method, redirect: "follow", headers: method === "GET" ? { Range: "bytes=0-1023" } : {}, signal: AbortSignal.timeout(60_000) });
+      await r.body?.cancel().catch(() => {});
+      if (r.status < 400) return r.status;
+      if (method === "GET") return r.status;
+    } catch (e) {
+      if (method === "GET") return e.name;
+    }
+  }
+}
+const respuestasConLinks = { buscar_datasets: busq, leer_recurso: muestra, buscar_series: series?.slice?.(0, 1), obtener_series: nivel, buscar_codigos: panaderia, agrupar: agrupado };
+for (const [herramienta, resp] of Object.entries(respuestasConLinks)) {
+  if (!resp) continue;
+  const links = [...new Set(linksDe(resp))].slice(0, 3);
+  check(links.length > 0, `links: ${herramienta} trae al menos un link de fuente`);
+  for (const url of links) {
+    const host = new URL(url).hostname;
+    const estado = await abre(url);
+    check(/(^|\.)gob\.ar$/.test(host) && typeof estado === "number" && estado < 400, `links: ${herramienta} → ${url.slice(0, 90)} (${estado})`);
+  }
+}
+if (!fueraDeArgentina) check(/^https:\/\/datos\.gob\.ar\/dataset\//.test(nivel?.series?.[0]?.ficha_dataset ?? ""), "links: obtener_series encuentra la ficha del IPC en datos.gob.ar");
 
 await client.close();
 console.log(`\n${failures ? `${failures} prueba(s) fallaron` : "Todas las pruebas pasaron"}`);

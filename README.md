@@ -2,18 +2,20 @@
 
 Servidor MCP que permite a Claude (o a cualquier cliente MCP) consultar el portal de datos abiertos del Estado argentino, [datos.gob.ar](https://datos.gob.ar), y sus APIs de Series de Tiempo y Georef.
 
-> Versión 0.1, publicada en https://datos.florenciaux.com/mcp desde diciembre de 2026. Todavía no está en npm.
+> Versión 0.2, publicada en https://datos.florenciaux.com/mcp desde diciembre de 2026. Todavía no está en npm.
 
 ## Qué puede hacer
 
 | Herramienta | Para qué sirve |
 |---|---|
 | `listar_catalogo` | Temas u organismos del portal, con la cantidad de datasets |
-| `buscar_datasets` | Búsqueda por texto, con filtros por tema, organismo y formato |
+| `buscar_datasets` | Búsqueda por texto, con filtros por tema, organismo y formato. Con orden `recientes` o `creados`, muestra las novedades del portal |
 | `ver_dataset` | Detalle de un dataset: periodicidad, cobertura y recursos (archivos) |
-| `leer_recurso` | Lee CSV, XLSX y ZIP con CSV adentro, con filtros y conteo. Los CSV (también dentro de un ZIP) se leen en streaming, sin descargarlos completos |
+| `leer_recurso` | Lee CSV, XLSX y ZIP con CSV adentro, con filtros y conteo. Agrupa y calcula sumas, promedios, mínimos, máximos y conteos en el servidor, y puede quedarse solo con el período más reciente. Los CSV (también dentro de un ZIP) se leen en streaming, sin descargarlos completos |
 | `buscar_series` | Busca series de tiempo oficiales (IPC, tipo de cambio, EMAE…) |
 | `obtener_series` | Valores de series: rango, últimos N, variación mensual o interanual, cambio de frecuencia |
+| `buscar_codigos` | Traduce actividades (CLAE de AFIP y letra de sector) y departamentos a los códigos de los datos de empleo, salarios y establecimientos del CEP XXI, y al revés |
+| `ajustar_por_inflacion` | Lleva montos en pesos de distintas fechas a pesos de una misma fecha con el IPC del INDEC |
 | `georef_ubicar` | Convierte coordenadas en provincia, departamento y municipio |
 | `georef_normalizar` | Normaliza nombres de lugares y direcciones al formato oficial, con id y centroide |
 
@@ -101,6 +103,11 @@ Cuando un archivo no se puede leer desde la nube, `leer_recurso` lo explica y su
 - **Variaciones calculadas localmente.** La API de Series omite los últimos 12 meses cuando se le pide `percent_change_a_year_ago` (verificado en diciembre de 2026). Por eso `obtener_series` pide el nivel y calcula las variaciones, y la prueba de humo lo compara con el cálculo manual.
 - **Series discontinuadas al final.** La búsqueda de la API suele rankearlas primero.
 - **Filtros sin tildes ni mayúsculas.** "Córdoba", "CORDOBA" y "cordoba" coinciden.
+- **Información, no filas.** `leer_recurso` agrupa y suma en el servidor (`agrupar_por`, `medidas`) y puede quedarse con el último período (`solo_ultimo_periodo`), para responder "empleo por sector en el último mes" sin mandar miles de filas al modelo.
+- **Antigüedad explícita.** Las respuestas con fechas traen `datos_hasta` y `meses_de_antiguedad`, y avisan cuando el dato tiene más de 12 meses. Muchos archivos por departamento del portal terminan en 2023.
+- **Inflación.** Comparar pesos de fechas distintas sin ajustar lleva a conclusiones falsas: `ajustar_por_inflacion` usa el IPC nacional del INDEC (desde diciembre de 2016).
+- **Links de fuente.** Las respuestas traen `ficha_dataset` (la ficha en datos.gob.ar) y `descarga` o `descarga_csv`, y las instrucciones piden citarlos como links. La ficha de una serie se busca por título exacto en el catálogo: si no aparece, no se inventa. La prueba de humo verifica que todos los links sean de `*.gob.ar` y abran.
+- **Caché.** Las respuestas del catálogo se guardan 1 hora (separadas por origen, porque fuera de Argentina el catálogo es otro), las series 3 horas y Georef 24 horas. En Cloudflare se usa la Cache API; en local, memoria.
 - **Errores legibles.** Los errores (dataset inexistente, columna mal escrita, timeout) vuelven como texto para que el modelo pueda corregirse.
 
 ## Limitaciones conocidas
@@ -109,7 +116,8 @@ Cuando un archivo no se puede leer desde la nube, `leer_recurso` lo explica y su
 - Los XLSX no se pueden leer por partes: se descargan completos hasta `max_mb`.
 - La fecha `metadata_modificada` del catálogo no garantiza que los datos estén al día: hay que revisar la cobertura real.
 - La API de Series responde a veces con 504. Hay reintentos, pero puede fallar igual.
-- No hay caché: cada consulta va a las APIs.
+- Los datos de empleo y salarios cubren el empleo registrado: no incluyen el empleo no registrado.
+- Algunas fichas de series no se encuentran por título en el catálogo: en ese caso la respuesta trae solo el link de descarga.
 - Ya existe [`argentina-mcp`](https://github.com/NicolasIppoliti/argentina-mcp), que cubre Georef y el catálogo. Este prototipo se diferencia por la lectura y filtrado de archivos (CSV, XLSX y ZIP) y por las series de tiempo.
 
 ## Licencia
