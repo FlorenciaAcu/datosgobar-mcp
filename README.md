@@ -143,7 +143,7 @@ Cuando un archivo no se puede leer desde la nube ni tiene copia, `leer_recurso` 
 - La API de Series responde a veces con 504. Hay reintentos, pero puede fallar igual.
 - Los datos de empleo y salarios cubren el empleo registrado: no incluyen el empleo no registrado.
 - Algunas fichas de series no se encuentran por título en el catálogo: en ese caso la respuesta trae solo el link de descarga.
-- Ya existe [`argentina-mcp`](https://github.com/NicolasIppoliti/argentina-mcp), que cubre Georef y el catálogo. Este prototipo se diferencia por la lectura y filtrado de archivos (CSV, XLSX y ZIP) y por las series de tiempo.
+- Ya existe [`argentina-mcp`](https://github.com/NicolasIppoliti/argentina-mcp), que cubre Georef y el catálogo. Este conector se diferencia por los panoramas de industrias estratégicas (`panorama_sector`), la lectura y el filtrado de archivos (CSV, XLSX y ZIP) y las series de tiempo.
 
 ## Licencia
 
