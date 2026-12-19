@@ -1,0 +1,108 @@
+# datosgobar-mcp
+
+Servidor MCP que permite a Claude (o a cualquier cliente MCP) consultar el portal de datos abiertos del Estado argentino, [datos.gob.ar](https://datos.gob.ar), y sus APIs de Series de Tiempo y Georef.
+
+> Versión 0.1, publicada en https://datos.florenciaux.com/mcp desde diciembre de 2026. Todavía no está en npm.
+
+## Qué puede hacer
+
+| Herramienta | Para qué sirve |
+|---|---|
+| `listar_catalogo` | Temas u organismos del portal, con la cantidad de datasets |
+| `buscar_datasets` | Búsqueda por texto, con filtros por tema, organismo y formato |
+| `ver_dataset` | Detalle de un dataset: periodicidad, cobertura y recursos (archivos) |
+| `leer_recurso` | Lee un CSV en streaming, con filtros y conteo, sin descargarlo completo |
+| `buscar_series` | Busca series de tiempo oficiales (IPC, tipo de cambio, EMAE…) |
+| `obtener_series` | Valores de series: rango, últimos N, variación mensual o interanual, cambio de frecuencia |
+| `georef_ubicar` | Convierte coordenadas en provincia, departamento y municipio |
+| `georef_normalizar` | Normaliza nombres de lugares y direcciones al formato oficial, con id y centroide |
+
+Ejemplos de preguntas que resuelve:
+
+- "¿Cuál es el precio promedio de la nafta súper en Córdoba según el dataset de surtidores?"
+- "Traeme la inflación interanual de los últimos 12 meses."
+- "¿Qué datasets de salud publica el Ministerio y cuáles están en CSV?"
+
+## Instalación
+
+Requiere Node.js 20 o superior.
+
+```bash
+npm install
+npm run build
+npm test        # prueba de humo contra las APIs reales
+```
+
+### Claude Code
+
+```bash
+claude mcp add datosgobar -- node <ruta>/datosgobar-mcp/dist/index.js
+```
+
+### Claude Desktop
+
+En `claude_desktop_config.json`:
+
+```json
+{
+  "mcpServers": {
+    "datosgobar": {
+      "command": "node",
+      "args": ["<ruta>/datosgobar-mcp/dist/index.js"]
+    }
+  }
+}
+```
+
+## Versión por URL
+
+El mismo servidor funciona por HTTP (`src/handler.ts`, Streamable HTTP sin sesiones). Tiene límites más bajos que la versión local: hasta 50 MB y 45 segundos por lectura de CSV.
+
+**Publicada en Cloudflare Workers (recomendada):** `https://datos.florenciaux.com/mcp`. La dirección anterior, `https://mcp-datosgobar.florenciaux.com/mcp`, sigue funcionando. Fuera de Argentina, datos.gob.ar responde con la versión anterior de su catálogo, y el conector lo avisa en esas respuestas.
+
+```bash
+claude mcp add --transport http datosgobar-remoto https://datos.florenciaux.com/mcp
+```
+
+**Límite de pedidos** (Workers Rate Limiting, configurado en `wrangler.toml` y `src/worker.ts`). Al pasarse, `/mcp` responde 429 con `Retry-After`:
+
+- 60 por minuto por IP. Con IPv6 se cuenta por bloque `/64`, porque cada conexión puede cambiar de dirección dentro de su bloque.
+- 600 por minuto en total para las IPs de salida de Anthropic (`160.79.104.0/21` y `153.61.208.0/20`), que comparten todas las personas que usan el conector desde claude.ai. Si Anthropic cambia esas IPs, hay que actualizar `RANGOS_ANTHROPIC` en `src/worker.ts`.
+- El contador es aproximado (verificado el 19/12/2026: en una ráfaga de 200 pedidos en 13 segundos pasaron 117). Frena abusos; no mide con precisión.
+
+Para publicarla: `npm run deploy`. Antes de publicar compila y corre la prueba local; si falla, no publica. Después de publicar prueba la versión en línea (`npm run test:prod`). Usa `wrangler.toml` y `src/worker.ts`. La página de presentación vive en el portfolio, en <https://www.florenciaux.com/mcp-datosgobar>; la raíz del subdominio redirige ahí. Para probarla: `MCP_URL=<url>/mcp npm test`. En local: `node test/serve-local.mjs` y `MCP_URL=http://localhost:8787/mcp npm test`.
+
+**Controles automáticos (GitHub Actions):**
+
+- `pruebas.yml`: en cada cambio subido a `main`, compila, arma el Worker sin publicarlo y corre la prueba local.
+- `prueba-diaria.yml`: todos los días a las 8:00 (hora de Argentina) prueba la versión publicada. Si falla, GitHub avisa por mail. También se puede correr a mano desde la pestaña Actions.
+- Los registros de pedidos y errores se ven en Cloudflare, en Workers > datosgobar-mcp > Observability.
+
+**Acceso desde la nube (verificado el 19/12/2026):** algunos servidores del Estado responden distinto a pedidos que vienen de la nube.
+
+| Servicio | Cloudflare Workers | Vercel (Washington y San Pablo) | Conexión en Argentina |
+|---|---|---|---|
+| Catálogo (`datos.gob.ar`) | Funciona | 15 a 50 s, con el catálogo del portal anterior | Funciona |
+| Series y Georef (`apis.datos.gob.ar`) | Funciona | Funciona | Funciona |
+| CSV de infra.datos, datos.jus, obraspublicas, renaper, transporte | Funciona | No probado | Funciona |
+| CSV de datos.energia, www.energia, mecon | Error 522: no aceptan la conexión | Falla | Funciona |
+| CSV de www.economia.gob.ar | Error 522 | Falla | Falla: el certificado TLS no corresponde al dominio |
+
+Cuando un archivo no se puede leer desde la nube, `leer_recurso` lo explica y sugiere la versión local. Se probó también Vercel y se descartó por el catálogo desactualizado y la lentitud: la columna queda como registro.
+
+## Decisiones de diseño
+
+- **Lectura en streaming.** Muchos recursos son CSV grandes. `leer_recurso` corta la descarga cuando junta las filas pedidas o al llegar a `max_mb` (25 MB por defecto), e informa si el conteo es parcial.
+- **Solo dominios `*.gob.ar`.** El servidor no descarga URLs arbitrarias, y valida cada redirección, para no funcionar como proxy abierto.
+- **Variaciones calculadas localmente.** La API de Series omite los últimos 12 meses cuando se le pide `percent_change_a_year_ago` (verificado en diciembre de 2026). Por eso `obtener_series` pide el nivel y calcula las variaciones, y la prueba de humo lo compara con el cálculo manual.
+- **Series discontinuadas al final.** La búsqueda de la API suele rankearlas primero.
+- **Filtros sin tildes ni mayúsculas.** "Córdoba", "CORDOBA" y "cordoba" coinciden.
+- **Errores legibles.** Los errores (dataset inexistente, columna mal escrita, timeout) vuelven como texto para que el modelo pueda corregirse.
+
+## Limitaciones conocidas
+
+- Solo lee CSV. XLSX, ZIP, JSON y SHP quedan pendientes.
+- La fecha `metadata_modificada` del catálogo no garantiza que los datos estén al día: hay que revisar la cobertura real.
+- La API de Series responde a veces con 504. Hay reintentos, pero puede fallar igual.
+- No hay caché: cada consulta va a las APIs.
+- Ya existe [`argentina-mcp`](https://github.com/NicolasIppoliti/argentina-mcp), que cubre Georef y el catálogo. Este prototipo se diferencia por la lectura y filtrado de CSV y por las series de tiempo.

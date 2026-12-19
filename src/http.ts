@@ -1,0 +1,61 @@
+const USER_AGENT = "datosgobar-mcp/0.1 (+https://github.com/FlorenciaAcu/datosgobar-mcp)";
+
+export class ApiError extends Error {}
+
+/** GET con timeout y un reintento ante 5xx o timeout (las APIs públicas devuelven 504 con frecuencia). */
+export async function fetchJson<T = any>(url: string, timeoutMs = 30_000, retries = 1): Promise<T> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      const res = await fetch(url, {
+        headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      if (res.status >= 500) throw new ApiError(`El servicio respondió ${res.status} (${new URL(url).host}).`);
+      const body = await res.json().catch(() => null);
+      if (!res.ok) {
+        const detail = body?.error?.message ?? body?.errores?.[0]?.mensaje ?? body?.errors?.[0]?.error ?? "";
+        throw new ApiError(`Error ${res.status} en ${new URL(url).host}${detail ? `: ${detail}` : ""}`);
+      }
+      if (body === null) throw new ApiError(`La respuesta de ${new URL(url).host} no es JSON válido.`);
+      return body as T;
+    } catch (err) {
+      lastError = err;
+      const retriable =
+        (err instanceof ApiError && /respondió 5\d\d/.test(err.message)) ||
+        (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError" || err.message === "fetch failed"));
+      if (!retriable || attempt === retries) break;
+      await new Promise((r) => setTimeout(r, 1500));
+    }
+  }
+  if (lastError instanceof Error && lastError.name === "TimeoutError") {
+    throw new ApiError(`Tiempo de espera agotado consultando ${new URL(url).host}. Probá de nuevo en unos minutos.`);
+  }
+  throw lastError instanceof Error ? lastError : new ApiError(String(lastError));
+}
+
+export function buildUrl(base: string, params: Record<string, string | number | boolean | undefined | null>): string {
+  const url = new URL(base);
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== null && v !== "") url.searchParams.set(k, String(v));
+  }
+  return url.toString();
+}
+
+/** Solo se descargan archivos de dominios del Estado argentino, para no convertir el servidor en un proxy abierto. */
+export function assertAllowedHost(rawUrl: string): URL {
+  let url: URL;
+  try {
+    url = new URL(rawUrl);
+  } catch {
+    throw new ApiError(`URL inválida: ${rawUrl}`);
+  }
+  if (!["http:", "https:"].includes(url.protocol)) throw new ApiError("Solo se admiten URLs http(s).");
+  const host = url.hostname.toLowerCase();
+  if (!(host === "gob.ar" || host.endsWith(".gob.ar"))) {
+    throw new ApiError(`Por seguridad solo se leen archivos alojados en dominios *.gob.ar (recibido: ${host}).`);
+  }
+  return url;
+}
+
+export { USER_AGENT };

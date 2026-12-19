@@ -1,0 +1,27 @@
+# En cada cambio subido a GitHub: compila, revisa que el Worker se pueda armar y corre la prueba de la versión local.
+name: Pruebas
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  pruebas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run build
+      - name: Armar el Worker sin publicarlo
+        run: npx wrangler deploy --dry-run --outdir .wrangler/dry-run
+      - name: Prueba de la versión local (stdio)
+        run: npm test

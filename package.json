@@ -1,0 +1,35 @@
+{
+  "name": "datosgobar-mcp",
+  "version": "0.1.0",
+  "description": "Servidor MCP para el portal de datos abiertos de Argentina (datos.gob.ar)",
+  "main": "dist/index.js",
+  "scripts": {
+    "build": "tsc",
+    "start": "node dist/index.js",
+    "test": "node test/smoke.mjs",
+    "test:prod": "node test/smoke.mjs https://datos.florenciaux.com/mcp",
+    "predeploy": "npm run build && npm test",
+    "deploy": "wrangler deploy",
+    "postdeploy": "npm run test:prod"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "bin": {
+    "datosgobar-mcp": "dist/index.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.3",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "typescript": "^5.9.3",
+    "wrangler": "^4.176.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/FlorenciaAcu/datosgobar-mcp.git"
+  }
+}

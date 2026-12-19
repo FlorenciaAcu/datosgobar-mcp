@@ -1,0 +1,57 @@
+name = "datosgobar-mcp"
+main = "src/worker.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = true
+
+# Registros de cada pedido y de los errores, visibles en el panel de Cloudflare (Workers > datosgobar-mcp > Observability).
+# No guardan la conversación: solo el pedido al endpoint, su resultado y los errores.
+[observability]
+enabled = true
+head_sampling_rate = 1
+
+
+# Dirección principal desde el 19/12/2026. La anterior sigue activa para quien ya la agregó.
+[[routes]]
+pattern = "datos.florenciaux.com"
+custom_domain = true
+
+[[routes]]
+pattern = "mcp-datosgobar.florenciaux.com"
+custom_domain = true
+
+# El Worker corre cerca de Argentina para que los pedidos a las APIs del Estado viajen menos.
+# Ojo: datos.gob.ar decide qué versión del portal servir según el país de quien hace la consulta original, no según
+# dónde corre el Worker (verificado el 19/12/2026). Por eso el conector avisa cuando la consulta llega desde fuera de Argentina.
+[placement]
+region = "gcp:southamerica-west1"
+
+# Límite de pedidos por IP (19/12/2026): 60 pedidos por minuto en /mcp; al pasarse responde 429.
+# Cada llamada a una herramienta es un pedido. `period` solo admite 10 o 60 y debe coincidir con PERIODO_SEGUNDOS en src/worker.ts.
+# namespace_id es un número elegido por nosotros, único dentro de la cuenta.
+[[ratelimits]]
+name = "MCP_RATE_LIMITER"
+namespace_id = "1001"
+
+  [ratelimits.simple]
+  limit = 60
+  period = 60
+
+# Pedidos desde claude.ai: llegan de IPs de Anthropic compartidas por todas las personas que usan el conector ahí,
+# así que tienen un límite propio y más alto (rangos en src/worker.ts).
+[[ratelimits]]
+name = "MCP_RATE_LIMITER_ANTHROPIC"
+namespace_id = "1002"
+
+  [ratelimits.simple]
+  limit = 600
+  period = 60
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Relay"]
+
+# v1 creó un Durable Object de prueba (19/12/2026) para ver si cortaba el país de origen; no lo cortó y se borró en v2.
+[[migrations]]
+tag = "v2"
+deleted_classes = ["Relay"]
