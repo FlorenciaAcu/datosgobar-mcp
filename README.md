@@ -1,8 +1,30 @@
 # datosgobar-mcp
 
-Servidor MCP que permite a Claude (o a cualquier cliente MCP) consultar el portal de datos abiertos del Estado argentino, [datos.gob.ar](https://datos.gob.ar), y sus APIs de Series de Tiempo y Georef.
+[![Pruebas](https://github.com/FlorenciaAcu/datosgobar-mcp/actions/workflows/pruebas.yml/badge.svg)](https://github.com/FlorenciaAcu/datosgobar-mcp/actions/workflows/pruebas.yml)
+[![Prueba diaria](https://github.com/FlorenciaAcu/datosgobar-mcp/actions/workflows/prueba-diaria.yml/badge.svg)](https://github.com/FlorenciaAcu/datosgobar-mcp/actions/workflows/prueba-diaria.yml)
+[![Licencia MIT](https://img.shields.io/badge/licencia-MIT-blue.svg)](LICENSE)
 
-> Versión 0.2, publicada en https://datos.florenciaux.com/mcp desde diciembre de 2026. Todavía no está en npm.
+Servidor MCP para consultar el portal de datos abiertos del Estado argentino, [datos.gob.ar](https://datos.gob.ar), y sus APIs de Series de Tiempo y Georef desde Claude, ChatGPT o cualquier cliente MCP. Cada respuesta trae la fuente y la fecha del dato.
+
+Versión 0.3.2. Proyecto independiente, no oficial.
+
+## Uso rápido
+
+El conector está publicado y no necesita cuenta ni clave:
+
+```
+https://datos.florenciaux.com/mcp
+```
+
+- **Claude (web y escritorio):** Configuración → Conectores → Agregar conector personalizado, con esa URL y el nombre `datos.gob.ar`.
+- **ChatGPT, Codex y Cursor:** pasos en <https://www.florenciaux.com/mcp-datosgobar>.
+- **Claude Code:**
+
+```bash
+claude mcp add --transport http datosgobar https://datos.florenciaux.com/mcp
+```
+
+Habla el protocolo MCP 2026-07-28 y también el de 2025, sin sesiones (SDK v2 de `@modelcontextprotocol/server`).
 
 ## Qué puede hacer
 
@@ -23,9 +45,10 @@ Ejemplos de preguntas que resuelve:
 
 - "¿Cuál es el precio promedio de la nafta súper en Córdoba según el dataset de surtidores?"
 - "Traeme la inflación interanual de los últimos 12 meses."
+- "¿Cuánto oro y plata exportó Argentina en 2024?"
 - "¿Qué datasets de salud publica el Ministerio y cuáles están en CSV?"
 
-## Instalación
+## Instalación local
 
 Requiere Node.js 20 o superior.
 
@@ -60,11 +83,7 @@ En `claude_desktop_config.json`:
 
 El mismo servidor funciona por HTTP (`src/handler.ts`, Streamable HTTP sin sesiones). Tiene límites más bajos que la versión local: hasta 50 MB y 45 segundos por lectura, y 25 MB para los XLSX, que se cargan completos en memoria.
 
-**Publicada en Cloudflare Workers (recomendada):** `https://datos.florenciaux.com/mcp`. La dirección anterior, `https://mcp-datosgobar.florenciaux.com/mcp`, sigue funcionando. Fuera de Argentina, datos.gob.ar responde con la versión anterior de su catálogo, y el conector lo avisa en esas respuestas.
-
-```bash
-claude mcp add --transport http datosgobar-remoto https://datos.florenciaux.com/mcp
-```
+**Publicada en Cloudflare Workers:** `https://datos.florenciaux.com/mcp`. La dirección anterior, `https://mcp-datosgobar.florenciaux.com/mcp`, sigue funcionando. Fuera de Argentina, datos.gob.ar responde con la versión anterior de su catálogo, y el conector lo avisa en esas respuestas.
 
 **Límite de pedidos** (Workers Rate Limiting, configurado en `wrangler.toml` y `src/worker.ts`). Al pasarse, `/mcp` responde 429 con `Retry-After`:
 
@@ -72,7 +91,7 @@ claude mcp add --transport http datosgobar-remoto https://datos.florenciaux.com/
 - 600 por minuto en total para las IPs de salida de Anthropic (`160.79.104.0/21` y `153.61.208.0/20`), que comparten todas las personas que usan el conector desde claude.ai. Si Anthropic cambia esas IPs, hay que actualizar `RANGOS_ANTHROPIC` en `src/worker.ts`.
 - El contador es aproximado (verificado el 19/12/2026: en una ráfaga de 200 pedidos en 13 segundos pasaron 117). Frena abusos; no mide con precisión.
 
-Para publicarla: `npm run deploy`. Antes de publicar compila y corre la prueba local; si falla, no publica. Después de publicar prueba la versión en línea (`npm run test:prod`). Usa `wrangler.toml` y `src/worker.ts`. La página de presentación vive en el portfolio, en <https://www.florenciaux.com/mcp-datosgobar>; la raíz del subdominio redirige ahí. Para probarla: `MCP_URL=<url>/mcp npm test`. En local: `node test/serve-local.mjs` y `MCP_URL=http://localhost:8787/mcp npm test`.
+Para publicarla: `npm run deploy`. Antes de publicar compila y corre la prueba local; si falla, no publica. Después de publicar prueba la versión en línea (`npm run test:prod`). Usa `wrangler.toml` y `src/worker.ts`. La página de presentación vive en el portfolio, en <https://www.florenciaux.com/mcp-datosgobar>. La raíz del subdominio es una página propia, con su ícono (`assets/`), para que los servicios de favicon no tomen el del portfolio. Para probarla: `MCP_URL=<url>/mcp npm test`. En local: `node test/serve-local.mjs` y `MCP_URL=http://localhost:8787/mcp npm test`.
 
 **Controles automáticos (GitHub Actions):**
 
@@ -88,10 +107,12 @@ Para publicarla: `npm run deploy`. Antes de publicar compila y corre la prueba l
 | Series y Georef (`apis.datos.gob.ar`) | Funciona | Funciona | Funciona |
 | CSV de infra.datos, datos.jus, obraspublicas, renaper, transporte | Funciona | No probado | Funciona |
 | ZIP y XLSX de infra.datos, datos.jus y datos.salud | Funciona | No probado | Funciona (en la versión local, datos.salud necesita el certificado de `src/certificados.ts`) |
-| CSV de datos.energia, www.energia, mecon | Error 522: no aceptan la conexión | Falla | Funciona |
+| CSV de datos.energia, www.energia, mecon | Error 522: no aceptan conexiones de fuera de Argentina. Se leen de la copia diaria | Falla | Funciona |
 | CSV de www.economia.gob.ar | Error 522 | Falla | Falla: el certificado TLS no corresponde al dominio |
 
-Cuando un archivo no se puede leer desde la nube, `leer_recurso` lo explica y sugiere la versión local. Se probó también Vercel y se descartó por el catálogo desactualizado y la lentitud: la columna queda como registro.
+**Copia diaria de Energía y Minería.** Como esos servidores solo responden dentro de Argentina, `scripts/espejo.mjs` corre una vez por día desde una conexión en Argentina (tarea programada), baja cada archivo tal cual, lo comprime y lo guarda en Workers KV con la URL original como clave. Solo sube lo que cambió. El Worker lee esa copia (`src/espejo.ts`) y la respuesta lo avisa con la fecha de la copia y de la última verificación. No se copian los archivos de más de 150 MB (como los históricos de producción por pozo). La prueba diaria falla si la última verificación tiene más de 3 días.
+
+Cuando un archivo no se puede leer desde la nube ni tiene copia, `leer_recurso` lo explica y sugiere la versión local. Vercel también se probó: desde Washington y San Pablo los servidores del Estado tampoco responden; la columna queda como registro.
 
 ## Decisiones de diseño
 
@@ -101,7 +122,7 @@ Cuando un archivo no se puede leer desde la nube, `leer_recurso` lo explica y su
 - **Certificados incompletos.** datos.salud.gob.ar no envía su certificado intermedio y Node rechaza la conexión. La versión local lo agrega (`src/certificados.ts`).
 - **Solo dominios `*.gob.ar`.** El servidor no descarga URLs arbitrarias, y valida cada redirección, para no funcionar como proxy abierto.
 - **Variaciones calculadas localmente.** La API de Series omite los últimos 12 meses cuando se le pide `percent_change_a_year_ago` (verificado en diciembre de 2026). Por eso `obtener_series` pide el nivel y calcula las variaciones, y la prueba de humo lo compara con el cálculo manual.
-- **Series discontinuadas al final.** La búsqueda de la API suele rankearlas primero.
+- **Series discontinuadas al final y series clave primero.** La búsqueda de la API suele rankear primero series discontinuadas, y para consultas como "ipc nacional nivel general" no devuelve la serie del INDEC. `buscar_series` pone primero 13 indicadores clave con ids verificados (`src/seriesClave.ts`) y deja las discontinuadas al final; una prueba controla que esos ids sigan vigentes.
 - **Filtros sin tildes ni mayúsculas.** "Córdoba", "CORDOBA" y "cordoba" coinciden.
 - **Información, no filas.** `leer_recurso` agrupa y suma en el servidor (`agrupar_por`, `medidas`) y puede quedarse con el último período (`solo_ultimo_periodo`), para responder "empleo por sector en el último mes" sin mandar miles de filas al modelo.
 - **Antigüedad explícita.** Las respuestas con fechas traen `datos_hasta` y `meses_de_antiguedad`, y avisan cuando el dato tiene más de 12 meses. Muchos archivos por departamento del portal terminan en 2023.

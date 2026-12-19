@@ -121,7 +121,7 @@ const server = new McpServer(
   {
     name: "datosgobar",
     title: "datos.gob.ar",
-    version: "0.3.1",
+    version: "0.3.2",
     websiteUrl: "https://www.florenciaux.com/mcp-datosgobar",
     icons: [
       { src: `${ICONO_BASE}/icon.svg`, mimeType: "image/svg+xml", sizes: ["any"] },
