@@ -37,7 +37,7 @@ async function call(name, args, { expectError = false, lentoTolerable = false } 
   const text = res.content?.[0]?.text ?? "";
   ultimosAvisos = (res.content ?? []).slice(1).map((c) => c.text ?? "").join("\n");
   const passed = expectError ? res.isError === true : !res.isError;
-  if (!passed && lentoTolerable && fueraDeArgentina && /tiempo de espera/i.test(text)) {
+  if (!passed && lentoTolerable && fueraDeArgentina && /tiempo de espera|respondió 5\d\d/i.test(text)) {
     console.log(`\nAVISO ${name} ${JSON.stringify(args)} (${Date.now() - t0} ms): el catálogo anterior no respondió a tiempo\n${short(text)}`);
     return undefined;
   }
@@ -344,7 +344,11 @@ for (const [herramienta, resp] of Object.entries(respuestasConLinks)) {
   for (const url of links) {
     const host = new URL(url).hostname;
     const estado = await abre(url);
-    check(/(^|\.)gob\.ar$/.test(host) && typeof estado === "number" && estado < 400, `links: ${herramienta} → ${url.slice(0, 90)} (${estado})`);
+    const ok = /(^|\.)gob\.ar$/.test(host) && typeof estado === "number" && estado < 400;
+    // Fuera de Argentina, datos.gob.ar sirve el portal anterior: es lento y no tiene las fichas nuevas. Desde Argentina
+    // (donde está quien hace clic) sí abren; acá se informa como AVISO.
+    if (!ok && fueraDeArgentina && host === "datos.gob.ar") console.log(`  AVISO links: ${herramienta} → ${url.slice(0, 90)} (${estado}): portal anterior fuera de Argentina`);
+    else check(ok, `links: ${herramienta} → ${url.slice(0, 90)} (${estado})`);
   }
 }
 if (!fueraDeArgentina) check(/^https:\/\/datos\.gob\.ar\/dataset\//.test(nivel?.series?.[0]?.ficha_dataset ?? ""), "links: obtener_series encuentra la ficha del IPC en datos.gob.ar");

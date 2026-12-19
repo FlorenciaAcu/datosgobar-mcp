@@ -29,7 +29,11 @@ async function fetchJsonSinCache<T = any>(url: string, timeoutMs = 30_000, retri
         headers: { "User-Agent": USER_AGENT, Accept: "application/json" },
         signal: AbortSignal.timeout(timeoutMs),
       });
-      if (res.status >= 500) throw new ApiError(`El servicio respondió ${res.status} (${new URL(url).host}).`);
+      if (res.status >= 500)
+        throw new ApiError(
+          `El servicio respondió ${res.status} (${new URL(url).host}): es una falla del lado del portal, no de la consulta. ` +
+            `Probá de nuevo en un momento; para indicadores en el tiempo, buscar_series no depende del catálogo.`,
+        );
       const body = await res.json().catch(() => null);
       if (!res.ok) {
         const detail = body?.error?.message ?? body?.errores?.[0]?.mensaje ?? body?.errors?.[0]?.error ?? "";
