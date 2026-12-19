@@ -6,7 +6,7 @@
 
 Servidor MCP para consultar el portal de datos abiertos del Estado argentino, [datos.gob.ar](https://datos.gob.ar), y sus APIs de Series de Tiempo y Georef desde Claude, ChatGPT o cualquier cliente MCP. Cada respuesta trae la fuente y la fecha del dato.
 
-Versión 0.4.1. Proyecto independiente, no oficial.
+Versión 0.4.3. Proyecto independiente, no oficial.
 
 ## Uso rápido
 
@@ -113,7 +113,11 @@ Para publicarla: `npm run deploy`. Antes de publicar compila y corre la prueba l
 | CSV de datos.energia, www.energia, mecon | Error 522: no aceptan conexiones de fuera de Argentina. Se leen de la copia diaria | Falla | Funciona |
 | CSV de www.economia.gob.ar | Error 522 | Falla | Falla: el certificado TLS no corresponde al dominio |
 
+**Conteo anónimo de uso.** `src/uso.ts` registra en Workers Analytics Engine solo qué app se conecta (el nombre que ella misma informa), qué herramienta se usa y, en `panorama_sector`, qué industria. No guarda el texto de las preguntas, otros argumentos, la IP ni nada que identifique a una persona; Cloudflare lo conserva tres meses. Las pruebas automáticas mandan el encabezado `x-datosgobar-prueba` y no se cuentan. `npm run uso` muestra el resumen (necesita un token de Cloudflare con permiso de lectura de Account Analytics en `.env`).
+
 **Copia diaria de Energía y Minería.** Como esos servidores solo responden dentro de Argentina, `scripts/espejo.mjs` corre una vez por día desde una conexión en Argentina (tarea programada), baja cada archivo tal cual, lo comprime y lo guarda en Workers KV con la URL original como clave. Solo sube lo que cambió. El Worker lee esa copia (`src/espejo.ts`) y la respuesta lo avisa con la fecha de la copia y de la última verificación. No se copian los archivos de más de 150 MB (como los históricos de producción por pozo). La prueba diaria falla si la última verificación tiene más de 3 días.
+
+**Panoramas ya calculados.** Calcular un panorama lee varios archivos a la vez y, en Cloudflare, puede pasarse del límite de CPU y memoria de un pedido. Por eso `scripts/panoramas.mjs` los calcula al final de la copia diaria y después de cada publicación, con el mismo código del conector, para el total del país y cada provincia, y los guarda en KV (solo los que cambiaron). El conector entrega esos (con el campo `calculado`) si son de su misma versión y tienen hasta 3 días; si no, calcula en vivo como antes. La prueba diaria avisa si dejan de actualizarse.
 
 Cuando un archivo no se puede leer desde la nube ni tiene copia, `leer_recurso` lo explica y sugiere la versión local. Vercel también se probó: desde Washington y San Pablo los servidores del Estado tampoco responden; la columna queda como registro.
 

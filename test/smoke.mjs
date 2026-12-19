@@ -17,7 +17,7 @@ const client = new Client({ name: "smoke-test", version: "0.0.0" }, {
 });
 await client.connect(
   remoteUrl
-    ? new StreamableHTTPClientTransport(new URL(remoteUrl))
+    ? new StreamableHTTPClientTransport(new URL(remoteUrl), { requestInit: { headers: { "x-datosgobar-prueba": "1" } } }) // no cuenta como uso
     : new StdioClientTransport({ command: process.execPath, args: ["dist/index.js"] }),
 );
 console.log(`Protocolo: ${client.getProtocolEra?.() === "modern" ? "2026-07-28" : "2025"}`);
@@ -373,6 +373,12 @@ if (fichaNqn && cambiosProv) {
   check(Math.abs(fichaNqn.valor - fichaNqn.valor_un_anio_antes - fichaNqn.cambio) <= 1, "panorama petróleo: el cambio de Neuquén es la resta de los dos meses");
   check(cambiosProv.detalle?.[0]?.mayores_subas?.[0]?.provincia === "Neuquén", "panorama petróleo: Neuquén es la provincia que más explica el cambio");
 } else check(false, "panorama petróleo: trae la comparación por provincia con un año antes");
+// En la nube, los panoramas se entregan ya calculados (scripts/panoramas.mjs, una vez por día desde Argentina): calcularlos
+// en vivo puede pasarse del límite de CPU de Cloudflare. Si el cálculo diario se corta, esta prueba avisa.
+if (remoteUrl) {
+  const edad = (Date.now() - Date.parse(panoramas.petroleo_gas?.calculado)) / 86400000;
+  check(edad <= 3, `panorama en la nube: ya calculado hace ${Number.isFinite(edad) ? edad.toFixed(1) : "?"} días (máximo 3)`);
+}
 const caba = await call("panorama_sector", { sector: "telecomunicaciones", provincia: "Ciudad Autónoma de Buenos Aires" });
 check(caba?.indicadores?.some((i) => i.indicador.includes("cada 100 hogares")), "panorama telecomunicaciones: 'Ciudad Autónoma de Buenos Aires' encuentra a CABA");
 const inexistente = await call("panorama_sector", { sector: "mineria", provincia: "Narnia" });

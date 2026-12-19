@@ -12,6 +12,7 @@
 /** Lo mínimo de KVNamespace que se usa, para no depender de los tipos de Cloudflare en la versión local. */
 interface KvLectura {
   getWithMetadata<M>(key: string, opts: { type: "stream" }): Promise<{ value: ReadableStream | null; metadata: M | null }>;
+  get(key: string, opts: { type: "json" }): Promise<unknown>;
 }
 
 export interface MetaEspejo {
@@ -55,4 +56,23 @@ export async function leerCopia(url: string): Promise<Response | null> {
       ...(corrida.metadata ? { "x-copia-verificada": corrida.metadata.descargado } : {}),
     },
   });
+}
+
+/** Panoramas ya calculados por scripts/panoramas.mjs (una vez por día, desde Argentina). Clave: __panorama|sector|provincia. */
+export const PREFIJO_PANORAMA = "__panorama|";
+/** Marca de la última corrida completa de scripts/panoramas.mjs, con la versión del conector que los calculó. */
+export const CLAVE_PANORAMAS = "__panoramas";
+/** Un panorama guardado se usa hasta 3 días después de calculado; después se vuelve a calcular en vivo. */
+const MAX_EDAD_PANORAMA_MS = 3 * 24 * 3600 * 1000;
+
+/** Devuelve el panorama ya calculado, o null si no hay, si es de otra versión del conector o si tiene más de 3 días. */
+export async function panoramaGuardado(sector: string, provincia: string, version: string): Promise<unknown | null> {
+  if (!kv) return null;
+  const [valor, marca] = await Promise.all([
+    kv.get(`${PREFIJO_PANORAMA}${sector}|${provincia}`, { type: "json" }).catch(() => null),
+    kv.get(CLAVE_PANORAMAS, { type: "json" }).catch(() => null) as Promise<{ calculado?: string; version?: string } | null>,
+  ]);
+  if (!valor || !marca?.calculado || marca.version !== version) return null;
+  if (Date.now() - Date.parse(marca.calculado) > MAX_EDAD_PANORAMA_MS) return null;
+  return { ...(valor as object), calculado: marca.calculado };
 }

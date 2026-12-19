@@ -148,6 +148,8 @@ export interface Panorama {
   indicadores: Indicador[];
   /** Indicadores que no se pudieron calcular, con el motivo: el resto del panorama sigue siendo válido. */
   no_disponibles: { indicador: string; motivo: string }[];
+  /** Cuándo se calculó, si se entrega uno ya calculado (scripts/panoramas.mjs). Sin este campo, se calculó en el momento. */
+  calculado?: string;
 }
 
 const num = (v: unknown): number => {

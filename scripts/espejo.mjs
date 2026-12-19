@@ -174,3 +174,13 @@ if (!PRUEBA && !SOLO && cuenta.errores < recursos.length / 2) {
 log(
   `Fin: ${cuenta.subidos} copiados, ${cuenta.sinCambios} sin cambios, ${cuenta.grandes} demasiado grandes (más de 150 MB o 25 MB comprimidos), ${cuenta.errores} con error.`,
 );
+
+// Con los archivos al día, recalcula los panoramas de industrias que el conector entrega ya hechos (scripts/panoramas.mjs).
+if (!PRUEBA && !SOLO) {
+  try {
+    const { stdout } = await run(process.execPath, [join(RAIZ, "scripts", "panoramas.mjs")], { cwd: RAIZ, maxBuffer: 10 * 1024 * 1024 });
+    log(stdout.trim());
+  } catch (err) {
+    log(`ERROR al calcular los panoramas: ${(err.stdout || "") + err.message}`);
+  }
+}

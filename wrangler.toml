@@ -72,3 +72,8 @@ deleted_classes = ["Relay"]
 [[kv_namespaces]]
 binding = "ESPEJO"
 id = "d809ec4a92454d4ba81dccbabbf6e047"
+
+# Conteo anónimo de uso (src/uso.ts; se lee con scripts/uso.mjs). Plan gratuito de Workers Analytics Engine (19/12/2026).
+[[analytics_engine_datasets]]
+binding = "USO"
+dataset = "datosgobar_mcp_uso"

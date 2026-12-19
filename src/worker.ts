@@ -2,6 +2,7 @@
 // Todo lo demás redirige a la página del conector en el portfolio.
 import { handleMcpRequest } from "./handler.js";
 import { usarEspejo } from "./espejo.js";
+import { registrarUso, type DatasetUso } from "./uso.js";
 // Archivos del ícono (assets/): wrangler los incluye como módulos según [[rules]] en wrangler.toml.
 import ICONO_SVG from "../assets/icon.svg";
 import ICONO_ICO from "../assets/favicon.ico";
@@ -21,6 +22,8 @@ interface Env {
   MCP_RATE_LIMITER_ANTHROPIC?: RateLimiter;
   /** Copias diarias de los archivos de Energía y Minería (src/espejo.ts, scripts/espejo.mjs). */
   ESPEJO?: Parameters<typeof usarEspejo>[0];
+  /** Conteo anónimo de uso (src/uso.ts). */
+  USO?: DatasetUso;
 }
 
 // Debe coincidir con `period` en wrangler.toml.
@@ -141,7 +144,7 @@ a:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius
 const ROBOTS = "User-agent: *\nAllow: /\nDisallow: /mcp\n";
 
 export default {
-  async fetch(request: Request, env: Env): Promise<Response> {
+  async fetch(request: Request, env: Env, ctx?: { waitUntil(p: Promise<unknown>): void }): Promise<Response> {
     const { pathname } = new URL(request.url);
     const archivoIcono = icono(pathname);
     if (archivoIcono) return archivoIcono;
@@ -160,6 +163,9 @@ export default {
       const { success } = await limitador.limit({ key: clave });
       if (!success) return demasiadosPedidos();
     }
+    // El conteo lee una copia del pedido y corre aparte: no demora la respuesta y, si falla, no la afecta.
+    const conteo = registrarUso(env.USO, request.clone()).catch(() => {});
+    ctx?.waitUntil(conteo);
     return handleMcpRequest(request);
   },
 };

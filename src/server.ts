@@ -6,10 +6,11 @@ import { leerArchivo } from "./archivos.js";
 import { fold } from "./csv.js";
 import { ICONO_BASE } from "./icono.js";
 import { conCache } from "./cache.js";
-import { panorama, SECTOR_IDS, sectoresDeConsulta, type Panorama, type SectorId } from "./sectores.js";
+import { claveProvincia, panorama, SECTOR_IDS, sectoresDeConsulta, type Panorama, type SectorId } from "./sectores.js";
+import { panoramaGuardado } from "./espejo.js";
 
 /** Versión del conector: se informa al cliente y separa el caché entre publicaciones. */
-const VERSION = "0.4.1";
+const VERSION = "0.4.3";
 
 const CKAN = "https://datos.gob.ar/api/3/action";
 const SERIES = "https://apis.datos.gob.ar/series/api";
@@ -282,6 +283,10 @@ server.registerTool(
       resultado = JSON.parse(
         // La versión va en la clave: un panorama guardado por la versión anterior no se sirve después de publicar una nueva.
         await conCache(`panorama|${VERSION}|${sector}|${prov ? fold(prov) : ""}`, 3 * 3600, async () => {
+          // Primero el panorama calculado una vez por día (scripts/panoramas.mjs): calcularlo en vivo lee varios archivos
+          // y puede pasarse del límite de CPU y memoria de un pedido en Cloudflare.
+          const guardado = await panoramaGuardado(sector, prov ? claveProvincia(prov) : "", VERSION);
+          if (guardado) return JSON.stringify(guardado);
           const p = await panorama(sector, leer, prov);
           if (p.no_disponibles.length) throw new PanoramaParcial(p);
           return JSON.stringify(p);
