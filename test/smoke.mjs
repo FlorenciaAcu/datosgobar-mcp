@@ -345,6 +345,21 @@ for (const [herramienta, resp] of Object.entries(respuestasConLinks)) {
 }
 if (!fueraDeArgentina) check(/^https:\/\/datos\.gob\.ar\/dataset\//.test(nivel?.series?.[0]?.ficha_dataset ?? ""), "links: obtener_series encuentra la ficha del IPC en datos.gob.ar");
 
+// ---------- Ícono del conector ----------
+
+const info = client.getServerVersion();
+check(info?.icons?.some((i) => i.mimeType === "image/svg+xml") && info.icons.some((i) => i.mimeType === "image/png"), "ícono: el servidor declara su ícono en SVG y PNG");
+if (remoteUrl) {
+  const base = new URL(remoteUrl).origin;
+  for (const [ruta, tipo] of [["/favicon.ico", "image/x-icon"], ["/favicon.svg", "image/svg+xml"], ["/apple-touch-icon.png", "image/png"], ["/icon.png", "image/png"]]) {
+    const r = await fetch(base + ruta, { redirect: "manual" });
+    const bytes = (await r.arrayBuffer()).byteLength;
+    check(r.status === 200 && r.headers.get("content-type") === tipo && bytes > 100, `ícono: ${ruta} responde ${tipo} (${r.status}, ${bytes} bytes)`);
+  }
+  const raiz = await (await fetch(base + "/", { redirect: "manual" })).text();
+  check(raiz.includes('rel="icon"') && raiz.includes("florenciaux.com/mcp-datosgobar"), "ícono: la raíz declara el ícono y manda a la página del conector");
+}
+
 await client.close();
 console.log(`\n${failures ? `${failures} prueba(s) fallaron` : "Todas las pruebas pasaron"}`);
 process.exit(failures ? 1 : 0);

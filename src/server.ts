@@ -3,6 +3,7 @@ import { z } from "zod";
 import { buildUrl, fetchJson } from "./http.js";
 import { leerArchivo } from "./archivos.js";
 import { fold } from "./csv.js";
+import { ICONO_BASE } from "./icono.js";
 
 const CKAN = "https://datos.gob.ar/api/3/action";
 const SERIES = "https://apis.datos.gob.ar/series/api";
@@ -116,7 +117,16 @@ async function fichaPorTitulo(titulo: string | undefined): Promise<string | unde
 /** Link de descarga en CSV de la misma consulta a la API de Series de Tiempo. */
 const descargaSeries = (params: Record<string, string | number | undefined>) => buildUrl(`${SERIES}/series/`, { ...params, format: "csv" });
 const server = new McpServer(
-  { name: "datosgobar", version: "0.2.0" },
+  {
+    name: "datosgobar",
+    title: "datos.gob.ar",
+    version: "0.2.0",
+    websiteUrl: "https://www.florenciaux.com/mcp-datosgobar",
+    icons: [
+      { src: `${ICONO_BASE}/icon.svg`, mimeType: "image/svg+xml", sizes: ["any"] },
+      { src: `${ICONO_BASE}/icon.png`, mimeType: "image/png", sizes: ["512x512"] },
+    ],
+  },
   {
     instructions: [
       "Acceso al portal de datos abiertos del Estado argentino (datos.gob.ar) y a sus APIs.",

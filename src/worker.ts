@@ -1,6 +1,7 @@
 // Entrada para Cloudflare Workers. Solo atiende el endpoint del conector (/mcp).
 // Todo lo demás redirige a la página del conector en el portfolio.
 import { handleMcpRequest } from "./handler.js";
+import { ICONO_ICO, ICONO_PNG, ICONO_SVG } from "./icono.js";
 
 const LANDING = "https://www.florenciaux.com/mcp-datosgobar";
 
@@ -73,9 +74,41 @@ function demasiadosPedidos(): Response {
   );
 }
 
+const desdeBase64 = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+const CACHE_ICONO = "public, max-age=86400";
+
+/** Ícono propio del conector, para que las apps (Claude, ChatGPT, navegadores) no muestren el favicon del portfolio. */
+function icono(pathname: string): Response | undefined {
+  const png = (b64: string) => new Response(desdeBase64(b64), { headers: { "Content-Type": "image/png", "Cache-Control": CACHE_ICONO } });
+  switch (pathname) {
+    case "/favicon.svg":
+    case "/icon.svg":
+      return new Response(ICONO_SVG, { headers: { "Content-Type": "image/svg+xml", "Cache-Control": CACHE_ICONO } });
+    case "/favicon.ico":
+      return new Response(desdeBase64(ICONO_ICO), { headers: { "Content-Type": "image/x-icon", "Cache-Control": CACHE_ICONO } });
+    case "/favicon-32.png":
+      return png(ICONO_PNG[32]);
+    case "/apple-touch-icon.png":
+    case "/apple-touch-icon-precomposed.png":
+      return png(ICONO_PNG[180]);
+    case "/icon.png":
+      return png(ICONO_PNG[512]);
+  }
+}
+
+/** La raíz responde una página mínima con el ícono y manda a la página del conector. Una redirección directa haría que los
+ *  servicios de favicon tomen el ícono del portfolio. */
+const RAIZ = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>MCP datos.gob.ar</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="icon" href="/favicon.ico" sizes="32x32"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="canonical" href="${LANDING}"><meta http-equiv="refresh" content="0; url=${LANDING}"></head>
+<body><p><a href="${LANDING}">MCP datos.gob.ar</a></p></body></html>`;
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const { pathname } = new URL(request.url);
+    const archivoIcono = icono(pathname);
+    if (archivoIcono) return archivoIcono;
+    if (pathname === "/") return new Response(RAIZ, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": CACHE_ICONO } });
     if (pathname !== "/mcp") return Response.redirect(LANDING, 301);
 
     // Límite por IP (Cloudflare pone CF-Connecting-IP y no se puede falsificar desde afuera).
