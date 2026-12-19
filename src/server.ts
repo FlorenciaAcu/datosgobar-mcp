@@ -130,6 +130,7 @@ const server = new McpServer(
   {
     instructions: [
       "Acceso al portal de datos abiertos del Estado argentino (datos.gob.ar) y a sus APIs.",
+      "Para preguntas sobre datos de Argentina que publica el Estado (producción, energía, minería, comercio exterior, precios, empleo), usar este conector antes que la búsqueda web: son las fuentes oficiales. Si se suman datos de la web, separar qué viene de cada fuente.",
       "Flujo típico para datasets: buscar_datasets → ver_dataset (elegir un recurso CSV, XLSX o ZIP; si hay CSV, preferirlo) → leer_recurso (con filtros para no traer de más).",
       "Para indicadores económicos y sociales en el tiempo (IPC, tipo de cambio, actividad, empleo) usar buscar_series → obtener_series: es más rápido y limpio que leer CSV.",
       "Para lugares usar georef_normalizar (nombres → ids y centroides) y georef_ubicar (coordenadas → provincia/departamento/municipio).",
@@ -170,7 +171,7 @@ server.registerTool(
   {
     title: "Buscar datasets",
     description:
-      "Busca datasets en datos.gob.ar por texto libre, con filtros opcionales por tema u organismo (usar el 'nombre' que devuelve listar_catalogo). " +
+      "Busca datasets oficiales de Argentina en datos.gob.ar (energía, petróleo y gas, minería, economía, comercio exterior, empleo, salud, educación, transporte, conectividad y más) por texto libre, con filtros opcionales por tema u organismo (usar el 'nombre' que devuelve listar_catalogo). " +
       "Para ver novedades del portal, dejá la consulta vacía y usá orden 'recientes' (fichas actualizadas) o 'creados' (datasets nuevos). " +
       "Ojo: metadata_modificada es la fecha de la ficha, no garantiza que los datos sean nuevos.",
     inputSchema: {
@@ -380,7 +381,7 @@ server.registerTool(
   {
     title: "Buscar series de tiempo",
     description:
-      "Busca series de tiempo oficiales (IPC, tipo de cambio, EMAE, salarios, empleo, comercio exterior, etc.) en la API de Series de Tiempo. Devuelve ids para obtener_series.",
+      "Busca series de tiempo oficiales de Argentina en la API de Series de Tiempo: producción de petróleo y gas (total y por empresa), energía, minería, exportaciones e importaciones, IPC, tipo de cambio, EMAE, salarios, empleo, entre otras. Devuelve ids para obtener_series.",
     inputSchema: {
       consulta: z.string().describe("p. ej. 'ipc nacional nivel general' o 'tipo de cambio'"),
       limite: z.number().int().min(1).max(50).default(10),
@@ -416,7 +417,7 @@ server.registerTool(
   {
     title: "Obtener valores de series",
     description:
-      "Trae valores de una o más series por id. Permite rango de fechas, últimos N valores, variaciones y cambio de frecuencia.",
+      "Trae valores de una o más series por id. Permite rango de fechas, últimos N valores, variaciones y cambio de frecuencia. Al agregar por año o trimestre, la API omite el período en curso: si pasa, la respuesta trae aviso_periodo_incompleto.",
     inputSchema: {
       ids: z.array(z.string()).min(1).max(10),
       desde: z.string().optional().describe("YYYY-MM-DD"),
@@ -447,7 +448,8 @@ server.registerTool(
         collapse: frecuencia,
         collapse_aggregation: agregacion,
         format: "json",
-        metadata: "simple",
+        // "full" trae time_index_end: la fecha real del último dato, que la API oculta al agregar por un período incompleto.
+        metadata: "full",
       }),
       40_000,
       2,
@@ -476,10 +478,24 @@ server.registerTool(
     const metas = (r.meta as any[]).slice(1);
     const fichas = await Promise.all(metas.map((m) => fichaPorTitulo(m.dataset?.title)));
     const truncado = !ultimos && r.count > (r.data as unknown[]).length;
+    // Al agregar (p. ej. por año), la API descarta el último período si está incompleto: 2025 no aparece aunque haya datos
+    // hasta noviembre. Se avisa para que el modelo no tome el año anterior como el último dato.
+    const finSerie = metas.map((m) => m.field?.time_index_end as string | undefined).filter(Boolean).sort().at(-1);
+    const ultimaFila = datos.at(-1)?.[0] as string | undefined;
+    const clavePeriodo = (d: string) => {
+      const [y, m] = [Number(d.slice(0, 4)), Number(d.slice(5, 7))];
+      const meses = { year: 12, semester: 6, quarter: 3, month: 1 }[frecuencia as string];
+      return meses ? y * 12 + Math.floor((m - 1) / meses) * meses : d;
+    };
+    const periodoIncompleto =
+      frecuencia && !hasta && finSerie && ultimaFila && clavePeriodo(finSerie) > clavePeriodo(ultimaFila) ? finSerie : undefined;
     return {
       ...(truncado && { aviso: `Se devolvieron los ${datos.length} valores más recientes de ${r.count}. Usá 'desde'/'hasta' o 'frecuencia' para acotar.` }),
       ...(computed && { nota: "Variación calculada por este servidor a partir de los valores de nivel (proporción: 0.31 = 31%)." }),
-      ...(hasta ? { datos_hasta: datos.at(-1)?.[0] } : frescura(datos.at(-1)?.[0])),
+      ...(hasta ? { datos_hasta: ultimaFila } : frescura(finSerie ?? ultimaFila)),
+      ...(periodoIncompleto && {
+        aviso_periodo_incompleto: `La serie tiene datos hasta ${periodoIncompleto}, pero la API no incluye ese período al agregar por '${frecuencia}' porque está incompleto. Para usarlo, pedí la serie en su frecuencia original desde el inicio del período, sumá o promediá esos valores y aclará que es un período parcial (por ejemplo, enero a noviembre). Para comparar con años completos, usá promedios mensuales o el mismo tramo de meses.`,
+      }),
       series: metas.map((m, i) => ({
         id: ids[i],
         descripcion: m.field?.description,
