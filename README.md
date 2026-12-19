@@ -11,7 +11,7 @@ Servidor MCP que permite a Claude (o a cualquier cliente MCP) consultar el porta
 | `listar_catalogo` | Temas u organismos del portal, con la cantidad de datasets |
 | `buscar_datasets` | Búsqueda por texto, con filtros por tema, organismo y formato |
 | `ver_dataset` | Detalle de un dataset: periodicidad, cobertura y recursos (archivos) |
-| `leer_recurso` | Lee un CSV en streaming, con filtros y conteo, sin descargarlo completo |
+| `leer_recurso` | Lee CSV, XLSX y ZIP con CSV adentro, con filtros y conteo. Los CSV (también dentro de un ZIP) se leen en streaming, sin descargarlos completos |
 | `buscar_series` | Busca series de tiempo oficiales (IPC, tipo de cambio, EMAE…) |
 | `obtener_series` | Valores de series: rango, últimos N, variación mensual o interanual, cambio de frecuencia |
 | `georef_ubicar` | Convierte coordenadas en provincia, departamento y municipio |
@@ -56,7 +56,7 @@ En `claude_desktop_config.json`:
 
 ## Versión por URL
 
-El mismo servidor funciona por HTTP (`src/handler.ts`, Streamable HTTP sin sesiones). Tiene límites más bajos que la versión local: hasta 50 MB y 45 segundos por lectura de CSV.
+El mismo servidor funciona por HTTP (`src/handler.ts`, Streamable HTTP sin sesiones). Tiene límites más bajos que la versión local: hasta 50 MB y 45 segundos por lectura, y 25 MB para los XLSX, que se cargan completos en memoria.
 
 **Publicada en Cloudflare Workers (recomendada):** `https://datos.florenciaux.com/mcp`. La dirección anterior, `https://mcp-datosgobar.florenciaux.com/mcp`, sigue funcionando. Fuera de Argentina, datos.gob.ar responde con la versión anterior de su catálogo, y el conector lo avisa en esas respuestas.
 
@@ -85,6 +85,7 @@ Para publicarla: `npm run deploy`. Antes de publicar compila y corre la prueba l
 | Catálogo (`datos.gob.ar`) | Funciona | 15 a 50 s, con el catálogo del portal anterior | Funciona |
 | Series y Georef (`apis.datos.gob.ar`) | Funciona | Funciona | Funciona |
 | CSV de infra.datos, datos.jus, obraspublicas, renaper, transporte | Funciona | No probado | Funciona |
+| ZIP y XLSX de infra.datos, datos.jus y datos.salud | Funciona | No probado | Funciona (en la versión local, datos.salud necesita el certificado de `src/certificados.ts`) |
 | CSV de datos.energia, www.energia, mecon | Error 522: no aceptan la conexión | Falla | Funciona |
 | CSV de www.economia.gob.ar | Error 522 | Falla | Falla: el certificado TLS no corresponde al dominio |
 
@@ -93,6 +94,9 @@ Cuando un archivo no se puede leer desde la nube, `leer_recurso` lo explica y su
 ## Decisiones de diseño
 
 - **Lectura en streaming.** Muchos recursos son CSV grandes. `leer_recurso` corta la descarga cuando junta las filas pedidas o al llegar a `max_mb` (25 MB por defecto), e informa si el conteo es parcial.
+- **ZIP sin descargarlo completo.** El ZIP se descomprime a medida que llega y se lee el primer CSV, o el que se pida con `archivo`; el índice del ZIP se pide aparte (con `Range`) para listar todos los archivos que trae. Se corta al descomprimir 10 veces `max_mb`, porque un ZIP chico puede traer un CSV enorme.
+- **XLSX con un lector propio.** Se lee la hoja (la primera, o la que se pida con `hoja`) directo del XML, con [`fflate`](https://github.com/101arrowz/fflate) para descomprimir. No se usa el paquete `xlsx` de npm porque la versión publicada está desactualizada y tiene avisos de seguridad. El tipo de archivo se reconoce por sus primeros bytes, no por el formato que declara el catálogo.
+- **Certificados incompletos.** datos.salud.gob.ar no envía su certificado intermedio y Node rechaza la conexión. La versión local lo agrega (`src/certificados.ts`).
 - **Solo dominios `*.gob.ar`.** El servidor no descarga URLs arbitrarias, y valida cada redirección, para no funcionar como proxy abierto.
 - **Variaciones calculadas localmente.** La API de Series omite los últimos 12 meses cuando se le pide `percent_change_a_year_ago` (verificado en diciembre de 2026). Por eso `obtener_series` pide el nivel y calcula las variaciones, y la prueba de humo lo compara con el cálculo manual.
 - **Series discontinuadas al final.** La búsqueda de la API suele rankearlas primero.
@@ -101,11 +105,12 @@ Cuando un archivo no se puede leer desde la nube, `leer_recurso` lo explica y su
 
 ## Limitaciones conocidas
 
-- Solo lee CSV. XLSX, ZIP, JSON y SHP quedan pendientes.
+- Lee CSV, XLSX y ZIP con CSV adentro. Los XLS antiguos, PDF, JSON y SHP quedan pendientes: con XLS y PDF devuelve un error que lo explica.
+- Los XLSX no se pueden leer por partes: se descargan completos hasta `max_mb`.
 - La fecha `metadata_modificada` del catálogo no garantiza que los datos estén al día: hay que revisar la cobertura real.
 - La API de Series responde a veces con 504. Hay reintentos, pero puede fallar igual.
 - No hay caché: cada consulta va a las APIs.
-- Ya existe [`argentina-mcp`](https://github.com/NicolasIppoliti/argentina-mcp), que cubre Georef y el catálogo. Este prototipo se diferencia por la lectura y filtrado de CSV y por las series de tiempo.
+- Ya existe [`argentina-mcp`](https://github.com/NicolasIppoliti/argentina-mcp), que cubre Georef y el catálogo. Este prototipo se diferencia por la lectura y filtrado de archivos (CSV, XLSX y ZIP) y por las series de tiempo.
 
 ## Licencia
 

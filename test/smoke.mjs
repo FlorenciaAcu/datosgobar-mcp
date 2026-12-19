@@ -184,6 +184,45 @@ check(/Disponibles:/.test(e3 ?? ""), "error de columna inexistente: lista las co
 const e4 = await call("leer_recurso", { ...recurso, filas: 1, max_mb: 100 }, { expectError: Boolean(remoteUrl) });
 if (remoteUrl) check(/50/.test(e4 ?? ""), "error de tope: indica el máximo de 50 MB");
 
+// ---------- ZIP y XLSX ----------
+// Se piden por URL para no depender del catálogo (fuera de Argentina los ids pueden no existir).
+const ZIP_CENSO = "https://infra.datos.gob.ar/catalog/indec/dataset/48/distribution/48.15/download/58-neuquen-2022.zip";
+const XLSX_FARMACIAS =
+  "http://datos.salud.gob.ar/dataset/39117f8f-e2bc-4571-a572-15a6ce7ea9e1/resource/27ef183c-e113-4029-9201-252f9ffe1622/download/establecimientos-farmacias-asentadas-registro-federal-refar-20241227.xlsx";
+const XLS_VIEJO =
+  "http://datos.salud.gob.ar/dataset/3e28c31c-2bcf-4a74-81cf-f992152f9e6a/resource/5237a950-b47e-4f79-88c0-94ae39e4a319/download/vnm-2018.xls";
+
+const zip = await call("leer_recurso", { url: ZIP_CENSO, archivo: "vivienda", filas: 2, contar: true });
+check(zip?.tipo === "zip" && zip?.archivo === "58-neuquen-2022-vivienda.csv", "ZIP: lee el CSV pedido con 'archivo'");
+check(zip?.archivos_en_zip?.length === 3, "ZIP: lista los 3 archivos que trae");
+check(zip?.archivo_completo === true, "ZIP: recorrió el CSV completo");
+// El conteo se compara con el mismo ZIP descomprimido acá, sin pasar por el conector.
+if (zip) {
+  const { unzipSync } = await import("fflate");
+  const crudo = new Uint8Array(await (await fuente(ZIP_CENSO)).arrayBuffer());
+  const archivos = unzipSync(crudo, { filter: (f) => f.name === zip.archivo });
+  const lineas = new TextDecoder().decode(archivos[zip.archivo]).trim().split(/\r?\n/).length - 1;
+  check(zip.filas_leidas === lineas, `ZIP: filas leídas = filas del CSV original (${lineas})`);
+}
+
+const xlsx = await call("leer_recurso", {
+  url: XLSX_FARMACIAS,
+  filas: 3,
+  contar: true,
+  columnas: ["ESTABLECIMIENTO_NOMBRE", "LOCALIDAD_NOMBRE", "PROVINCIA_NOMBRE"],
+  filtros: [{ columna: "PROVINCIA_NOMBRE", operador: "igual", valor: "Neuquén" }],
+});
+check(xlsx?.tipo === "xlsx" && xlsx?.hoja === "Export Worksheet", "XLSX: lee la primera hoja");
+check(xlsx?.archivo_completo === true && xlsx?.filas_leidas > 10_000, "XLSX: recorrió todas las farmacias");
+check(xlsx?.coincidencias > 0 && (xlsx?.filas ?? []).every((r) => sinTildes(r.PROVINCIA_NOMBRE) === "neuquen"), "XLSX: el filtro devuelve solo farmacias de Neuquén");
+const hoja = await call("leer_recurso", { url: XLSX_FARMACIAS, hoja: "sql", filas: 1 });
+check(hoja?.hoja === "SQL", "XLSX: elige otra hoja con 'hoja'");
+
+const e5 = await call("leer_recurso", { url: XLS_VIEJO, filas: 1 }, { expectError: true });
+check(/Excel antigua/.test(e5 ?? ""), "error de XLS viejo: explica que no se lee y que se busque otro formato");
+const e6 = await call("leer_recurso", { url: ZIP_CENSO, archivo: "no-existe" }, { expectError: true });
+check(/vivienda/.test(e6 ?? ""), "error de archivo inexistente en el ZIP: lista los archivos que trae");
+
 await client.close();
 console.log(`\n${failures ? `${failures} prueba(s) fallaron` : "Todas las pruebas pasaron"}`);
 process.exit(failures ? 1 : 0);

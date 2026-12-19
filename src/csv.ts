@@ -14,15 +14,29 @@ export interface LecturaCsv {
   coincidencias: number;
   archivo_completo: boolean;
   bytes_leidos: number;
-  codificacion: string;
-  delimitador: string;
+  /** Solo en texto (CSV): las planillas no tienen codificación ni delimitador. */
+  codificacion?: string;
+  delimitador?: string;
   aviso?: string;
+}
+
+/** Lo mínimo de un stream de bytes que usan los lectores: así se le pueden "devolver" bytes ya leídos. */
+export interface Lector {
+  read(): Promise<{ value?: Uint8Array; done: boolean }>;
+  cancel(): Promise<void>;
+}
+
+export interface OpcionesTabla {
+  filas: number;
+  columnas?: string[];
+  filtros?: Filtro[];
+  contar: boolean;
 }
 
 const MAX_CELL = 300;
 
 /** Sigue redirecciones a mano para validar que cada salto siga en *.gob.ar. */
-async function fetchAllowed(rawUrl: string, signal: AbortSignal, remoto: boolean): Promise<Response> {
+export async function fetchAllowed(rawUrl: string, signal: AbortSignal, remoto: boolean): Promise<Response> {
   let current = assertAllowedHost(rawUrl);
   // Algunos servidores del Estado (verificado: Energía y Economía) rechazan conexiones desde la nube.
   const cloudBlocked = (host: string, detail: string) =>
@@ -112,7 +126,7 @@ function toNumber(v: string): number | null {
 }
 
 /** Minúsculas y sin tildes: "Córdoba", "CORDOBA" y "cordoba" coinciden. */
-const fold = (s: string) => s.trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("es");
+export const fold = (s: string) => s.trim().normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase("es");
 
 function matches(row: Record<string, string>, filtros: Filtro[]): boolean {
   return filtros.every((f) => {
@@ -138,24 +152,8 @@ function matches(row: Record<string, string>, filtros: Filtro[]): boolean {
   });
 }
 
-/**
- * Lee un CSV remoto en streaming, sin bajarlo completo: corta al juntar las filas pedidas
- * (salvo que se pida contar) o al llegar al tope de bytes.
- */
-export async function leerCsv(opts: {
-  url: string;
-  filas: number;
-  columnas?: string[];
-  filtros?: Filtro[];
-  contar: boolean;
-  maxBytes: number;
-  timeoutMs?: number;
-  remoto?: boolean;
-}): Promise<LecturaCsv> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 90_000);
-  const filtros = opts.filtros ?? [];
-  const out: LecturaCsv = {
+export function nuevaLectura(): LecturaCsv {
+  return {
     columnas: [],
     filas: [],
     filas_leidas: 0,
@@ -165,133 +163,185 @@ export async function leerCsv(opts: {
     codificacion: "utf-8",
     delimitador: ",",
   };
+}
 
-  try {
-    const res = await fetchAllowed(opts.url, controller.signal, opts.remoto ?? false);
-    const ctype = res.headers.get("content-type") ?? "";
-    if (/html/i.test(ctype)) throw new ApiError("La URL devolvió una página HTML, no un CSV. Revisá el recurso en el portal.");
-    const reader = res.body!.getReader();
+/**
+ * Recibe registros ya separados en celdas (de un CSV o de una hoja de cálculo): el primero es el encabezado,
+ * el resto se filtra y se recorta según las opciones. Compartido por CSV, ZIP y XLSX para que filtren igual.
+ */
+export class Tabla {
+  header: string[] | null = null;
+  constructor(
+    private readonly o: OpcionesTabla,
+    private readonly out: LecturaCsv,
+  ) {}
 
-    let decoder: ReturnType<typeof makeDecoder> | null = null;
-    let header: string[] | null = null;
-    let delimiter = ",";
-    let field = "";
-    let record: string[] = [];
-    let inQuotes = false;
-    let pendingQuote = false; // vimos un " dentro de campo entrecomillado y aún no sabemos si es escape
-    let done = false;
-    let firstLineBuffer = "";
-
-    const emit = (): boolean => {
-      record.push(field);
-      field = "";
-      const rec = record;
-      record = [];
-      if (!header) {
-        header = rec.map((h, i) => h.replace(/^\uFEFF/, "").trim() || `columna_${i + 1}`);
-        out.columnas = header;
-        if (opts.columnas?.length) {
-          const missing = opts.columnas.filter((c) => !header!.includes(c));
-          if (missing.length) throw new ApiError(`Columnas inexistentes: ${missing.join(", ")}. Disponibles: ${header.join(", ")}`);
-        }
-        const missingF = filtros.map((f) => f.columna).filter((c) => !header!.includes(c));
-        if (missingF.length) throw new ApiError(`Filtro sobre columnas inexistentes: ${missingF.join(", ")}. Disponibles: ${header.join(", ")}`);
-        return false;
+  /** Devuelve true cuando ya no hace falta leer más. */
+  registro(rec: string[]): boolean {
+    const filtros = this.o.filtros ?? [];
+    if (!this.header) {
+      const header = rec.map((h, i) => h.replace(/^\uFEFF/, "").trim() || `columna_${i + 1}`);
+      this.header = header;
+      this.out.columnas = header;
+      if (this.o.columnas?.length) {
+        const missing = this.o.columnas.filter((c) => !header.includes(c));
+        if (missing.length) throw new ApiError(`Columnas inexistentes: ${missing.join(", ")}. Disponibles: ${header.join(", ")}`);
       }
-      if (rec.length === 1 && rec[0] === "") return false; // línea vacía
-      out.filas_leidas++;
-      const row: Record<string, string> = {};
-      header.forEach((h, i) => (row[h] = rec[i] ?? ""));
-      if (!matches(row, filtros)) return false;
-      out.coincidencias++;
-      if (out.filas.length < opts.filas) {
-        const cols = opts.columnas?.length ? opts.columnas : header;
-        const picked: Record<string, string> = {};
-        for (const c of cols) {
-          const v = row[c] ?? "";
-          picked[c] = v.length > MAX_CELL ? v.slice(0, MAX_CELL) + "…" : v;
-        }
-        out.filas.push(picked);
+      const missingF = filtros.map((f) => f.columna).filter((c) => !header.includes(c));
+      if (missingF.length) throw new ApiError(`Filtro sobre columnas inexistentes: ${missingF.join(", ")}. Disponibles: ${header.join(", ")}`);
+      return false;
+    }
+    if (rec.length === 1 && rec[0] === "") return false; // línea vacía
+    this.out.filas_leidas++;
+    const row: Record<string, string> = {};
+    this.header.forEach((h, i) => (row[h] = rec[i] ?? ""));
+    if (!matches(row, filtros)) return false;
+    this.out.coincidencias++;
+    if (this.out.filas.length < this.o.filas) {
+      const cols = this.o.columnas?.length ? this.o.columnas : this.header;
+      const picked: Record<string, string> = {};
+      for (const c of cols) {
+        const v = row[c] ?? "";
+        picked[c] = v.length > MAX_CELL ? v.slice(0, MAX_CELL) + "…" : v;
       }
-      return out.filas.length >= opts.filas && !opts.contar;
-    };
+      this.out.filas.push(picked);
+    }
+    return this.out.filas.length >= this.o.filas && !this.o.contar;
+  }
+}
 
-    const consume = (text: string) => {
-      for (let i = 0; i < text.length && !done; i++) {
-        const ch = text[i];
-        if (inQuotes) {
-          if (pendingQuote) {
-            pendingQuote = false;
-            if (ch === '"') {
-              field += '"';
-              continue;
-            }
-            inQuotes = false; // cierre de comillas; procesar ch como carácter normal abajo
-          } else if (ch === '"') {
-            pendingQuote = true;
-            continue;
-          } else {
-            field += ch;
+/** Parser de CSV por partes: se le pasan los bytes a medida que llegan (de la red o de un ZIP). */
+export class CsvParser {
+  private decoder: ReturnType<typeof makeDecoder> | null = null;
+  private delimiter = ",";
+  private field = "";
+  private record: string[] = [];
+  private inQuotes = false;
+  private pendingQuote = false; // vimos un " dentro de campo entrecomillado y aún no sabemos si es escape
+  private firstLineBuffer = "";
+  private sawHeaderLine = false;
+  done = false;
+
+  constructor(
+    private readonly tabla: Tabla,
+    private readonly out: LecturaCsv,
+  ) {}
+
+  private emit() {
+    this.record.push(this.field);
+    this.field = "";
+    const rec = this.record;
+    this.record = [];
+    if (this.tabla.registro(rec)) this.done = true;
+  }
+
+  private consume(text: string) {
+    for (let i = 0; i < text.length && !this.done; i++) {
+      const ch = text[i];
+      if (this.inQuotes) {
+        if (this.pendingQuote) {
+          this.pendingQuote = false;
+          if (ch === '"') {
+            this.field += '"';
             continue;
           }
+          this.inQuotes = false; // cierre de comillas; procesar ch como carácter normal abajo
+        } else if (ch === '"') {
+          this.pendingQuote = true;
+          continue;
+        } else {
+          this.field += ch;
+          continue;
         }
-        if (ch === '"' && field === "") inQuotes = true;
-        else if (ch === delimiter) {
-          record.push(field);
-          field = "";
-        } else if (ch === "\n") {
-          if (field.endsWith("\r")) field = field.slice(0, -1);
-          if (emit()) done = true;
-        } else field += ch;
       }
-    };
-
-    while (!done) {
-      const { value, done: streamDone } = await reader.read();
-      if (streamDone) {
-        if (decoder) {
-          const rest = decoder.decode();
-          if (rest) consume(rest);
-        }
-        if (pendingQuote) inQuotes = false;
-        if (!done && (field !== "" || record.length)) {
-          if (field.endsWith("\r")) field = field.slice(0, -1);
-          emit();
-        }
-        out.archivo_completo = true;
-        break;
-      }
-      out.bytes_leidos += value.length;
-      if (!decoder) {
-        out.codificacion = detectEncoding(value);
-        decoder = makeDecoder(out.codificacion as "utf-8" | "latin1");
-      }
-      const text = decoder.decode(value, { stream: true });
-      if (!header) {
-        firstLineBuffer += text;
-        const nl = firstLineBuffer.indexOf("\n");
-        if (nl === -1 && firstLineBuffer.length < 200_000) continue;
-        delimiter = detectDelimiter(firstLineBuffer.slice(0, nl === -1 ? undefined : nl));
-        out.delimitador = delimiter === "\t" ? "tab" : delimiter;
-        consume(firstLineBuffer);
-        firstLineBuffer = "";
-      } else {
-        consume(text);
-      }
-      if (out.bytes_leidos >= opts.maxBytes && !done) {
-        out.aviso = `Se leyeron solo los primeros ${(opts.maxBytes / 1e6).toFixed(0)} MB del archivo; los conteos son parciales. Subí max_mb para leer más.`;
-        break;
-      }
+      if (ch === '"' && this.field === "") this.inQuotes = true;
+      else if (ch === this.delimiter) {
+        this.record.push(this.field);
+        this.field = "";
+      } else if (ch === "\n") {
+        if (this.field.endsWith("\r")) this.field = this.field.slice(0, -1);
+        this.emit();
+      } else this.field += ch;
     }
-    await reader.cancel().catch(() => {});
-    if (!header) throw new ApiError("No se encontró encabezado en el archivo.");
-    return out;
-  } catch (err) {
-    if (err instanceof Error && err.name === "AbortError") {
-      throw new ApiError("La descarga tardó demasiado. Probá con menos max_mb o en otro momento.");
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
   }
+
+  /** Devuelve true cuando ya no hace falta leer más. */
+  push(bytes: Uint8Array): boolean {
+    if (this.done) return true;
+    if (!this.decoder) {
+      this.out.codificacion = detectEncoding(bytes);
+      this.decoder = makeDecoder(this.out.codificacion as "utf-8" | "latin1");
+    }
+    const text = this.decoder.decode(bytes, { stream: true });
+    if (!this.sawHeaderLine) {
+      this.firstLineBuffer += text;
+      const nl = this.firstLineBuffer.indexOf("\n");
+      if (nl === -1 && this.firstLineBuffer.length < 200_000) return false;
+      this.delimiter = detectDelimiter(this.firstLineBuffer.slice(0, nl === -1 ? undefined : nl));
+      this.out.delimitador = this.delimiter === "\t" ? "tab" : this.delimiter;
+      this.sawHeaderLine = true;
+      const buffered = this.firstLineBuffer;
+      this.firstLineBuffer = "";
+      this.consume(buffered);
+    } else {
+      this.consume(text);
+    }
+    return this.done;
+  }
+
+  /** Fin del archivo: procesa lo que quedó pendiente. */
+  end() {
+    if (this.done) return;
+    if (this.decoder) {
+      const rest = this.decoder.decode();
+      if (rest) {
+        if (this.sawHeaderLine) this.consume(rest);
+        else this.firstLineBuffer += rest;
+      }
+    }
+    if (!this.sawHeaderLine && this.firstLineBuffer) {
+      // Archivo de una sola línea, sin salto final.
+      this.delimiter = detectDelimiter(this.firstLineBuffer);
+      this.out.delimitador = this.delimiter === "\t" ? "tab" : this.delimiter;
+      this.sawHeaderLine = true;
+      const buffered = this.firstLineBuffer;
+      this.firstLineBuffer = "";
+      this.consume(buffered);
+    }
+    if (this.pendingQuote) this.inQuotes = false;
+    if (!this.done && (this.field !== "" || this.record.length)) {
+      if (this.field.endsWith("\r")) this.field = this.field.slice(0, -1);
+      this.emit();
+    }
+  }
+}
+
+export const avisoParcial = (maxBytes: number) =>
+  `Se leyeron solo los primeros ${(maxBytes / 1e6).toFixed(0)} MB del archivo; los conteos son parciales. Subí max_mb para leer más.`;
+
+/** Lee un CSV desde un stream de bytes ya abierto. */
+export async function leerCsvDesde(
+  reader: Lector,
+  opts: OpcionesTabla & { maxBytes: number },
+  out: LecturaCsv,
+): Promise<LecturaCsv> {
+  const tabla = new Tabla(opts, out);
+  const parser = new CsvParser(tabla, out);
+  while (true) {
+    const { value, done } = await reader.read();
+    if (done || !value) {
+      parser.end();
+      out.archivo_completo = true;
+      break;
+    }
+    out.bytes_leidos += value.length;
+    if (parser.push(value)) break;
+    if (out.bytes_leidos >= opts.maxBytes) {
+      out.aviso = avisoParcial(opts.maxBytes);
+      break;
+    }
+  }
+  await reader.cancel().catch(() => {});
+  if (!tabla.header) throw new ApiError("No se encontró encabezado en el archivo.");
+  return out;
 }

@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { buildUrl, fetchJson } from "./http.js";
-import { leerCsv } from "./csv.js";
+import { leerArchivo } from "./archivos.js";
 
 const CKAN = "https://datos.gob.ar/api/3/action";
 const SERIES = "https://apis.datos.gob.ar/series/api";
@@ -62,7 +62,7 @@ const server = new McpServer(
   {
     instructions: [
       "Acceso al portal de datos abiertos del Estado argentino (datos.gob.ar) y a sus APIs.",
-      "Flujo típico para datasets: buscar_datasets → ver_dataset (elegir un recurso CSV) → leer_recurso (con filtros para no traer de más).",
+      "Flujo típico para datasets: buscar_datasets → ver_dataset (elegir un recurso CSV, XLSX o ZIP; si hay CSV, preferirlo) → leer_recurso (con filtros para no traer de más).",
       "Para indicadores económicos y sociales en el tiempo (IPC, tipo de cambio, actividad, empleo) usar buscar_series → obtener_series: es más rápido y limpio que leer CSV.",
       "Para lugares usar georef_normalizar (nombres → ids y centroides) y georef_ubicar (coordenadas → provincia/departamento/municipio).",
       "La fecha de modificación de un dataset es la de su metadata, no garantiza que los datos estén actualizados: revisar la cobertura temporal real antes de concluir.",
@@ -194,36 +194,63 @@ const filtroSchema = z.object({
 server.registerTool(
   "leer_recurso",
   {
-    title: "Leer recurso CSV",
+    title: "Leer recurso",
     description:
-      "Lee un recurso CSV en streaming (sin descargarlo completo) y devuelve columnas y filas, con filtros opcionales. " +
-      "Primero llamalo con pocas filas para ver las columnas; después filtrá. Con contar=true recorre el archivo (hasta max_mb) para contar coincidencias.",
+      "Lee un recurso tabular (CSV, XLSX o ZIP con CSV adentro) y devuelve columnas y filas, con filtros opcionales. " +
+      "Los CSV, también dentro de un ZIP, se leen en streaming sin bajarlos completos; los XLSX se bajan completos hasta max_mb. " +
+      "Primero llamalo con pocas filas para ver las columnas; después filtrá. Con contar=true recorre el archivo (hasta max_mb) para contar coincidencias. " +
+      "En un ZIP con varios archivos, la respuesta trae archivos_en_zip: elegí uno con 'archivo'. En un XLSX con varias hojas, trae hojas: elegí una con 'hoja'. " +
+      "No lee XLS antiguos, PDF ni JSON.",
     inputSchema: {
       recurso_id: z.string().optional().describe("id del recurso (de ver_dataset). Preferido."),
-      url: z.string().optional().describe("URL directa del CSV (solo dominios *.gob.ar)"),
+      url: z.string().optional().describe("URL directa del archivo (solo dominios *.gob.ar)"),
       filas: z.number().int().min(1).max(200).default(15),
       columnas: z.array(z.string()).optional().describe("Columnas a devolver; por defecto todas"),
       filtros: z.array(filtroSchema).optional().describe("Se combinan con AND"),
       contar: z.boolean().default(false),
+      archivo: z.string().optional().describe("Solo ZIP: nombre o parte del nombre del CSV a leer. Por defecto, el primero"),
+      hoja: z.string().optional().describe("Solo XLSX: nombre de la hoja. Por defecto, la primera"),
+      fila_encabezado: z
+        .number()
+        .int()
+        .min(1)
+        .max(1000)
+        .optional()
+        .describe("Solo XLSX: número de fila con los nombres de las columnas, si la planilla tiene títulos arriba. Por defecto, la primera fila con datos"),
       max_mb: z.number().min(1).max(limites.maxMb).default(limites.defaultMb),
     },
     annotations: READ_ONLY,
   },
-  safe(async ({ recurso_id, url, filas, columnas, filtros, contar, max_mb }) => {
+  safe(async ({ recurso_id, url, filas, columnas, filtros, contar, archivo, hoja, fila_encabezado, max_mb }) => {
     let target = url;
+    let formato: string | undefined;
     let meta: Record<string, unknown> = {};
     if (recurso_id) {
       const r = await fetchJson(buildUrl(`${CKAN}/resource_show`, { id: recurso_id }));
       const res = r.result;
-      const fmt = (res.format || "").toUpperCase();
-      if (fmt && !["CSV", "TXT", "TSV"].includes(fmt)) {
-        throw new Error(`El recurso es ${fmt}; por ahora solo se leen CSV. Buscá otro recurso del mismo dataset en formato CSV.`);
+      const fmt: string = (res.format || "").toUpperCase();
+      formato = fmt;
+      if (["PDF", "JSON", "XML", "SHP", "KML", "GEOJSON", "API"].includes(fmt)) {
+        throw new Error(`El recurso es ${formato}; se leen CSV, XLSX y ZIP con CSV adentro. Buscá otro recurso del mismo dataset en uno de esos formatos.`);
       }
       target = res.url;
-      meta = { recurso: res.name, formato: fmt, url: res.url };
+      meta = { recurso: res.name, formato, url: res.url };
     }
     if (!target) throw new Error("Indicá recurso_id o url.");
-    const lectura = await leerCsv({ url: target, filas, columnas, filtros, contar, maxBytes: max_mb * 1e6, timeoutMs: limites.csvTimeoutMs, remoto: limites.remoto });
+    const lectura = await leerArchivo({
+      url: target,
+      formato,
+      archivo,
+      hoja,
+      filaEncabezado: fila_encabezado,
+      filas,
+      columnas,
+      filtros,
+      contar,
+      maxBytes: max_mb * 1e6,
+      timeoutMs: limites.csvTimeoutMs,
+      remoto: limites.remoto,
+    });
     return { ...meta, ...lectura };
   }),
 );
