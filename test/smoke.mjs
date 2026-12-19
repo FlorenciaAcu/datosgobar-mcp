@@ -330,6 +330,11 @@ if (nuevos !== undefined) check(nuevos?.resultados?.length > 0 && nuevos.resulta
 // Cada panorama debe calcular todos sus indicadores (sin "no_disponibles") con datos recientes: si un organismo cambia
 // o deja de publicar un archivo, esta prueba (que corre todos los días contra producción) lo detecta.
 // Los datos anuales (exportaciones mineras por provincia, litio) salen meses después de cerrar el año: por eso minería tolera 20.
+// Fuera de Argentina y en local (GitHub Actions con stdio) no hay copia: los servidores de Energía y Minería no responden y
+// cada lectura esperaría hasta agotar el tiempo. Ahí se salta; la prueba diaria contra producción sí lo cubre.
+if (fueraDeArgentina && !remoteUrl) {
+  console.log("Industrias estratégicas: se saltan en local fuera de Argentina (las cubre la prueba diaria contra producción).");
+} else {
 const MAX_MESES = { petroleo_gas: 6, combustibles: 2, mineria: 20, electricidad: 999, telecomunicaciones: 10 };
 const panoramas = {};
 for (const sector of Object.keys(MAX_MESES)) {
@@ -383,6 +388,8 @@ const caba = await call("panorama_sector", { sector: "telecomunicaciones", provi
 check(caba?.indicadores?.some((i) => i.indicador.includes("cada 100 hogares")), "panorama telecomunicaciones: 'Ciudad Autónoma de Buenos Aires' encuentra a CABA");
 const inexistente = await call("panorama_sector", { sector: "mineria", provincia: "Narnia" });
 check(inexistente?.indicadores?.length === 0 && inexistente?.no_disponibles?.length > 0, "panorama con una provincia que no existe: no inventa cifras");
+
+}
 
 // buscar_datasets marca los datasets clave del sector.
 const litio = await call("buscar_datasets", { consulta: "litio exportaciones", limite: 3 }, { lentoTolerable: true });
