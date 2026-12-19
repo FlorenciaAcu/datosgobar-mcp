@@ -106,3 +106,7 @@ Cuando un archivo no se puede leer desde la nube, `leer_recurso` lo explica y su
 - La API de Series responde a veces con 504. Hay reintentos, pero puede fallar igual.
 - No hay caché: cada consulta va a las APIs.
 - Ya existe [`argentina-mcp`](https://github.com/NicolasIppoliti/argentina-mcp), que cubre Georef y el catálogo. Este prototipo se diferencia por la lectura y filtrado de CSV y por las series de tiempo.
+
+## Licencia
+
+MIT. Ver [LICENSE](LICENSE).
