@@ -23,3 +23,5 @@ jobs:
       - run: npm ci
       - name: Probar https://datos.florenciaux.com/mcp
         run: npm run test:prod
+        env:
+          FUERA_DE_ARGENTINA: "1" # GitHub corre en EE. UU.: datos.gob.ar responde con su catálogo anterior

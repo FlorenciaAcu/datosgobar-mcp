@@ -25,3 +25,5 @@ jobs:
         run: npx wrangler deploy --dry-run --outdir .wrangler/dry-run
       - name: Prueba de la versión local (stdio)
         run: npm test
+        env:
+          FUERA_DE_ARGENTINA: "1" # GitHub corre en EE. UU.: datos.gob.ar responde con su catálogo anterior

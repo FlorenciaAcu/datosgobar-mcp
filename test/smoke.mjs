@@ -5,21 +5,31 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 
 // Con una URL (argumento o MCP_URL) prueba la versión HTTP, local o publicada; sin ella, la versión stdio.
 const remoteUrl = process.argv[2] ?? process.env.MCP_URL;
+// Desde fuera de Argentina (por ejemplo, GitHub Actions corre en EE. UU.), datos.gob.ar responde con el catálogo de su
+// portal anterior: más lento y con otros ids. Con FUERA_DE_ARGENTINA=1 la prueba no exige el contenido del catálogo actual
+// y, en la versión publicada, comprueba que el conector avise de esa diferencia.
+const fueraDeArgentina = process.env.FUERA_DE_ARGENTINA === "1";
+// Archivo de RENAPER que se lee desde la nube; en modo fuera de Argentina se pide por URL para no depender del catálogo.
+const CSV_NOMBRES = "https://datosabiertos.renaper.gob.ar/nombres_propios_frecuentes_anio_sexo_provincia_2012_2023.csv";
 const client = new Client({ name: "smoke-test", version: "0.0.0" });
 await client.connect(
   remoteUrl
     ? new StreamableHTTPClientTransport(new URL(remoteUrl))
     : new StdioClientTransport({ command: process.execPath, args: ["dist/index.js"] }),
 );
-console.log("Transporte:", remoteUrl ? `HTTP ${remoteUrl}` : "stdio");
+console.log("Transporte:", remoteUrl ? `HTTP ${remoteUrl}` : "stdio", fueraDeArgentina ? "(modo fuera de Argentina)" : "");
 
 let failures = 0;
 const short = (s, n = 700) => (s.length > n ? s.slice(0, n) + " …" : s);
+// Textos extra de la última respuesta (por ejemplo, el aviso de catálogo fuera de Argentina).
+let ultimosAvisos = "";
 
 async function call(name, args, { expectError = false } = {}) {
   const t0 = Date.now();
-  const res = await client.callTool({ name, arguments: args });
+  // El catálogo anterior tarda hasta 50 s por consulta: más margen que los 60 s por defecto del cliente.
+  const res = await client.callTool({ name, arguments: args }, undefined, { timeout: 120_000 });
   const text = res.content?.[0]?.text ?? "";
+  ultimosAvisos = (res.content ?? []).slice(1).map((c) => c.text ?? "").join("\n");
   const passed = expectError ? res.isError === true : !res.isError;
   if (!passed) failures++;
   console.log(`\n${passed ? "OK  " : "FAIL"} ${name} ${JSON.stringify(args)} (${Date.now() - t0} ms)\n${short(text)}`);
@@ -51,16 +61,29 @@ console.log("Herramientas:", tools.map((t) => t.name).join(", "));
 
 await call("listar_catalogo", { tipo: "temas" });
 const temas = await call("listar_catalogo", { tipo: "temas" });
-// Desde la nube a veces llega el catálogo del portal anterior (slugs "econ", "ener"...): eso es una falla.
-if (!temas?.some((t) => t.nombre === "energia")) { failures++; console.log("FAIL catálogo desactualizado (no aparece el tema 'energia')"); }
+if (fueraDeArgentina) {
+  check(temas?.length > 0, "listar_catalogo: devuelve temas");
+  if (remoteUrl) check(/fuera de Argentina/.test(ultimosAvisos), "listar_catalogo: avisa que la consulta llega desde fuera de Argentina");
+} else if (!temas?.some((t) => t.nombre === "energia")) {
+  // Desde Argentina tiene que llegar el catálogo actual; el anterior usa slugs como "econ" o "ener".
+  failures++;
+  console.log("FAIL catálogo desactualizado (no aparece el tema 'energia')");
+}
 
 const busq = await call("buscar_datasets", { consulta: "precios surtidor", limite: 3 });
-check(busq?.resultados?.[0]?.id === "precios-en-surtidor", "buscar_datasets: 'precios surtidor' trae primero el dataset precios-en-surtidor");
-const ds = await call("ver_dataset", { id: busq.resultados[0].id });
-const csvRes = ds.recursos.find((r) => r.formato === "CSV");
+if (fueraDeArgentina) check(busq?.resultados?.length > 0, "buscar_datasets: 'precios surtidor' trae resultados");
+else check(busq?.resultados?.[0]?.id === "precios-en-surtidor", "buscar_datasets: 'precios surtidor' trae primero el dataset precios-en-surtidor");
 
-// Los servidores de Energía no aceptan conexiones desde la nube: en remoto, el CSV de prueba es otro.
-let csvId = csvRes.id;
+// CSV de prueba: precios en surtidor desde Argentina en local. Los servidores de Energía no aceptan conexiones desde la nube,
+// así que en remoto o fuera de Argentina se usa el archivo de nombres de RENAPER, que además se compara con el original.
+const casoNombres = {
+  columnas: ["nombre_provincia", "nombre", "anio", "sexo", "cantidad"],
+  filtros: [
+    { columna: "nombre_provincia", operador: "igual", valor: "Córdoba" },
+    { columna: "anio", operador: "igual", valor: "2023" },
+  ],
+};
+let recurso;
 let caso = {
   columnas: ["provincia", "localidad", "producto", "precio", "fecha_vigencia"],
   filtros: [
@@ -68,21 +91,23 @@ let caso = {
     { columna: "producto", operador: "contiene", valor: "super" },
   ],
 };
-if (remoteUrl) {
-  const bloqueado = await call("leer_recurso", { recurso_id: csvRes.id, filas: 1 }, { expectError: true });
-  check(/versión local/.test(bloqueado ?? ""), "Energía bloqueado: el error explica que se use la versión local");
-  const nombres = await call("ver_dataset", { id: "nombres-propios-en-argentina" });
-  csvId = nombres.recursos.find((r) => r.formato === "CSV").id;
-  caso = {
-    columnas: ["nombre_provincia", "nombre", "anio", "sexo", "cantidad"],
-    filtros: [
-      { columna: "nombre_provincia", operador: "igual", valor: "Córdoba" },
-      { columna: "anio", operador: "igual", valor: "2023" },
-    ],
-  };
+if (fueraDeArgentina) {
+  recurso = { url: CSV_NOMBRES };
+  caso = casoNombres;
+} else {
+  const ds = await call("ver_dataset", { id: busq.resultados[0].id });
+  recurso = { recurso_id: ds.recursos.find((r) => r.formato === "CSV").id };
+  if (remoteUrl) {
+    const bloqueado = await call("leer_recurso", { ...recurso, filas: 1 }, { expectError: true });
+    check(/versión local/.test(bloqueado ?? ""), "Energía bloqueado: el error explica que se use la versión local");
+    const nombres = await call("ver_dataset", { id: "nombres-propios-en-argentina" });
+    recurso = { recurso_id: nombres.recursos.find((r) => r.formato === "CSV").id };
+    caso = casoNombres;
+  }
 }
-const muestra = await call("leer_recurso", { recurso_id: csvId, filas: 2 });
-const filtrado = await call("leer_recurso", { recurso_id: csvId, filas: 3, ...caso, contar: true, max_mb: remoteUrl ? 50 : 10 });
+const usaNombres = caso === casoNombres;
+const muestra = await call("leer_recurso", { ...recurso, filas: 2 });
+const filtrado = await call("leer_recurso", { ...recurso, filas: 3, ...caso, contar: true, max_mb: usaNombres ? 50 : 10 });
 console.log("  → coincidencias:", filtrado?.coincidencias, "de", filtrado?.filas_leidas, "filas leídas; completo:", filtrado?.archivo_completo);
 if (!filtrado?.coincidencias) { failures++; console.log("FAIL filtro sin tildes no encontró filas"); }
 // Todas las filas devueltas cumplen los filtros pedidos.
@@ -94,8 +119,8 @@ for (const f of caso.filtros) {
 }
 check(filtrado?.archivo_completo === true, "leer_recurso: leyó el archivo completo");
 
-// En remoto, el CSV de nombres se compara con el archivo original descargado directo de RENAPER.
-if (remoteUrl && filtrado) {
+// El CSV de nombres se compara con el archivo original descargado directo de RENAPER.
+if (usaNombres && filtrado) {
   const crudo = await (await fuente(filtrado.url)).text();
   const [cab, ...lineas] = crudo.trim().split(/\r?\n/);
   const cols = cab.split(",");
@@ -108,7 +133,8 @@ if (remoteUrl && filtrado) {
 }
 
 const salud = await call("buscar_datasets", { consulta: "establecimientos", tema: "salud", formato: "CSV", limite: 3 });
-if (!salud?.total) { failures++; console.log("FAIL filtro por tema sin resultados"); }
+// El catálogo anterior usa otros nombres de tema: fuera de Argentina solo se exige que la búsqueda responda.
+if (!fueraDeArgentina && !salud?.total) { failures++; console.log("FAIL filtro por tema sin resultados"); }
 
 const series = await call("buscar_series", { consulta: "ipc nacional nivel general", limite: 3 });
 if (series?.[0]?.discontinuada) { failures++; console.log("FAIL serie discontinuada en primer lugar"); }
@@ -145,11 +171,11 @@ const e1 = await call("ver_dataset", { id: "no-existe-este-dataset" }, { expectE
 check(/buscar_datasets/.test(e1 ?? ""), "error de dataset inexistente: sugiere usar buscar_datasets");
 const e2 = await call("leer_recurso", { url: "https://example.com/datos.csv" }, { expectError: true });
 check(/gob\.ar/.test(e2 ?? ""), "error de dominio no permitido: dice que solo se leen dominios gob.ar");
-const e3 = await call("leer_recurso", { recurso_id: csvId, filtros: [{ columna: "inexistente", operador: "igual", valor: "x" }] }, { expectError: true });
+const e3 = await call("leer_recurso", { ...recurso, filtros: [{ columna: "inexistente", operador: "igual", valor: "x" }] }, { expectError: true });
 check(/Disponibles:/.test(e3 ?? ""), "error de columna inexistente: lista las columnas disponibles");
 
 // La versión pública tiene un tope de 50 MB por lectura; la local, 500.
-const e4 = await call("leer_recurso", { recurso_id: csvId, filas: 1, max_mb: 100 }, { expectError: Boolean(remoteUrl) });
+const e4 = await call("leer_recurso", { ...recurso, filas: 1, max_mb: 100 }, { expectError: Boolean(remoteUrl) });
 if (remoteUrl) check(/50/.test(e4 ?? ""), "error de tope: indica el máximo de 50 MB");
 
 await client.close();
