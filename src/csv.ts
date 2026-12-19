@@ -1,4 +1,5 @@
 import { ApiError, assertAllowedHost, USER_AGENT } from "./http.js";
+import { HOSTS_CON_COPIA, hayEspejo, leerCopia } from "./espejo.js";
 
 export type Operador = "igual" | "distinto" | "contiene" | "mayor" | "menor";
 export interface Filtro {
@@ -70,14 +71,20 @@ const MAX_CELL = 300;
 /** Sigue redirecciones a mano para validar que cada salto siga en *.gob.ar. */
 export async function fetchAllowed(rawUrl: string, signal: AbortSignal, remoto: boolean): Promise<Response> {
   let current = assertAllowedHost(rawUrl);
-  // Algunos servidores del Estado (verificado: Energía y Economía) rechazan conexiones desde la nube.
+  // Energía y Economía no aceptan conexiones desde fuera de Argentina: en la nube se lee primero la copia diaria (src/espejo.ts).
+  // Va antes de intentar la descarga para no esperar a que la conexión falle.
+  if (remoto && hayEspejo() && HOSTS_CON_COPIA.test(current.hostname)) {
+    const copia = await leerCopia(current.toString());
+    if (copia) return copia;
+  }
   const cloudBlocked = (host: string, detail: string) =>
     !remoto
       ? new ApiError(`No se pudo conectar con ${host} (${detail}). Probá de nuevo en unos minutos.`)
       : new ApiError(
-      `El servidor ${host} no acepta conexiones desde la nube (${detail}). ` +
-        "Este archivo solo se puede leer con la versión local del conector, que consulta desde una conexión en Argentina. " +
-        "Los datos de catálogo, series y Georef siguen disponibles.",
+      `El servidor ${host} no acepta conexiones desde la nube (${detail}) y no hay copia de este archivo ` +
+        "(se copian una vez por día los archivos de Energía y Minería de hasta unos 150 MB). " +
+        "Se puede leer con la versión local del conector, que consulta desde una conexión en Argentina. " +
+        "Los datos de catálogo, series y Georef siguen disponibles; para energía, buscar_series tiene producción y ventas de petróleo, gas y combustibles.",
     );
   for (let i = 0; i < 5; i++) {
     let res: Response;

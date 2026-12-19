@@ -1,7 +1,13 @@
 // Entrada para Cloudflare Workers. Solo atiende el endpoint del conector (/mcp).
 // Todo lo demás redirige a la página del conector en el portfolio.
 import { handleMcpRequest } from "./handler.js";
-import { ICONO_ICO, ICONO_PNG, ICONO_SVG } from "./icono.js";
+import { usarEspejo } from "./espejo.js";
+// Archivos del ícono (assets/): wrangler los incluye como módulos según [[rules]] en wrangler.toml.
+import ICONO_SVG from "../assets/icon.svg";
+import ICONO_ICO from "../assets/favicon.ico";
+import ICONO_32 from "../assets/icon-32.png";
+import ICONO_180 from "../assets/icon-180.png";
+import ICONO_512 from "../assets/icon-512.png";
 
 const LANDING = "https://www.florenciaux.com/mcp-datosgobar";
 
@@ -13,6 +19,8 @@ interface RateLimiter {
 interface Env {
   MCP_RATE_LIMITER?: RateLimiter;
   MCP_RATE_LIMITER_ANTHROPIC?: RateLimiter;
+  /** Copias diarias de los archivos de Energía y Minería (src/espejo.ts, scripts/espejo.mjs). */
+  ESPEJO?: Parameters<typeof usarEspejo>[0];
 }
 
 // Debe coincidir con `period` en wrangler.toml.
@@ -74,25 +82,24 @@ function demasiadosPedidos(): Response {
   );
 }
 
-const desdeBase64 = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 const CACHE_ICONO = "public, max-age=86400";
 
 /** Ícono propio del conector, para que las apps (Claude, ChatGPT, navegadores) no muestren el favicon del portfolio. */
 function icono(pathname: string): Response | undefined {
-  const png = (b64: string) => new Response(desdeBase64(b64), { headers: { "Content-Type": "image/png", "Cache-Control": CACHE_ICONO } });
+  const png = (datos: ArrayBuffer) => new Response(datos, { headers: { "Content-Type": "image/png", "Cache-Control": CACHE_ICONO } });
   switch (pathname) {
     case "/favicon.svg":
     case "/icon.svg":
       return new Response(ICONO_SVG, { headers: { "Content-Type": "image/svg+xml", "Cache-Control": CACHE_ICONO } });
     case "/favicon.ico":
-      return new Response(desdeBase64(ICONO_ICO), { headers: { "Content-Type": "image/x-icon", "Cache-Control": CACHE_ICONO } });
+      return new Response(ICONO_ICO, { headers: { "Content-Type": "image/x-icon", "Cache-Control": CACHE_ICONO } });
     case "/favicon-32.png":
-      return png(ICONO_PNG[32]);
+      return png(ICONO_32);
     case "/apple-touch-icon.png":
     case "/apple-touch-icon-precomposed.png":
-      return png(ICONO_PNG[180]);
+      return png(ICONO_180);
     case "/icon.png":
-      return png(ICONO_PNG[512]);
+      return png(ICONO_512);
   }
 }
 
@@ -141,6 +148,7 @@ export default {
     if (pathname === "/") return new Response(RAIZ, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": CACHE_ICONO } });
     if (pathname === "/robots.txt") return new Response(ROBOTS, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": CACHE_ICONO } });
     if (pathname !== "/mcp") return Response.redirect(LANDING, 301);
+    usarEspejo(env.ESPEJO);
 
     // Límite por IP (Cloudflare pone CF-Connecting-IP y no se puede falsificar desde afuera).
     // El contador es aproximado y se lleva por ubicación de Cloudflare: frena abusos, no mide con precisión.

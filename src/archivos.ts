@@ -1,5 +1,6 @@
 import { Unzip, UnzipInflate, unzipSync } from "fflate";
 import { ApiError, assertAllowedHost, USER_AGENT } from "./http.js";
+import { HOSTS_CON_COPIA } from "./espejo.js";
 import {
   avisoParcial,
   CsvParser,
@@ -46,6 +47,8 @@ export type Lectura = LecturaCsv & {
   archivos_en_zip?: { nombre: string; mb?: number }[];
   hoja?: string;
   hojas?: string[];
+  /** Si se leyó la copia diaria (src/espejo.ts) porque el servidor original no acepta conexiones desde la nube. */
+  copia?: { descargada: string; verificada?: string; aviso: string };
 };
 
 const TEXTO_TABULAR = /\.(csv|txt|tsv)$/i;
@@ -61,6 +64,22 @@ export async function leerArchivo(opts: OpcionesArchivo): Promise<Lectura> {
   const timer = setTimeout(() => controller.abort(), opts.timeoutMs ?? 90_000);
   try {
     const res = await fetchAllowed(opts.url, controller.signal, opts.remoto ?? false);
+    const descargada = res.headers.get("x-copia-descargada");
+    const verificada = res.headers.get("x-copia-verificada") ?? undefined;
+    const conCopia = (l: Lectura): Lectura =>
+      descargada
+        ? {
+            ...l,
+            copia: {
+              descargada,
+              verificada,
+              aviso:
+                "El servidor original no acepta conexiones desde fuera de Argentina: esta es una copia exacta del archivo, bajada desde Argentina. " +
+                "'descargada' es cuándo se bajó este contenido; 'verificada', la última vez que se comparó con el original y seguía igual. " +
+                "Citar el link original (descarga) y aclarar que se leyó una copia de esa fecha.",
+            },
+          }
+        : l;
     const ctype = res.headers.get("content-type") ?? "";
     if (/html/i.test(ctype)) throw new ApiError("La URL devolvió una página HTML, no un archivo de datos. Revisá el recurso en el portal.");
     const lector = await conPrimerosBytes(res.body!.getReader());
@@ -81,16 +100,16 @@ export async function leerArchivo(opts: OpcionesArchivo): Promise<Lectura> {
     if (!esZip) {
       const out = nuevaLectura();
       await leerCsvDesde(lector, opts, out);
-      return { tipo: "csv", ...out };
+      return conCopia({ tipo: "csv", ...out });
     }
 
     const pareceXlsx =
       /^XLSX?$/i.test(opts.formato ?? "") || /\.xlsx?(?:[?#]|$)/i.test(opts.url) || /spreadsheetml/i.test(ctype);
     if (pareceXlsx) {
       const buf = await leerTodo(lector, topeXlsx(opts), "XLSX");
-      return leerXlsx(buf, opts);
+      return conCopia(leerXlsx(buf, opts));
     }
-    return await leerZip(lector, opts);
+    return conCopia(await leerZip(lector, opts));
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
       throw new ApiError("La descarga tardó demasiado. Probá con menos max_mb o en otro momento.");
@@ -278,6 +297,8 @@ async function leerZip(lector: Lector, opts: OpcionesArchivo): Promise<Lectura> 
  * Sirve para mostrar todos los archivos aunque se haya leído solo el primero. Si el servidor no acepta Range, devuelve null.
  */
 async function listarZip(rawUrl: string, remoto: boolean): Promise<{ nombre: string; mb?: number }[] | null> {
+  // Desde la nube esos servidores no responden (se leyó la copia): no hay índice que pedir.
+  if (remoto && HOSTS_CON_COPIA.test(new URL(rawUrl).hostname)) return null;
   const signal = AbortSignal.timeout(15_000);
   let current = assertAllowedHost(rawUrl);
   let res: Response | null = null;
@@ -290,7 +311,6 @@ async function listarZip(rawUrl: string, remoto: boolean): Promise<{ nombre: str
     }
     break;
   }
-  void remoto;
   if (!res || res.status !== 206) {
     await res?.body?.cancel().catch(() => {});
     return null;

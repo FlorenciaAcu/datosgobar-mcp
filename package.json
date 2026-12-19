@@ -1,7 +1,29 @@
 {
   "name": "datosgobar-mcp",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "description": "Servidor MCP para el portal de datos abiertos de Argentina (datos.gob.ar)",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "datos-abiertos",
+    "open-data",
+    "argentina",
+    "datos.gob.ar",
+    "series-de-tiempo",
+    "georef",
+    "cloudflare-workers",
+    "claude"
+  ],
+  "author": "Florencia Acuña (https://www.florenciaux.com)",
+  "license": "MIT",
+  "homepage": "https://www.florenciaux.com/mcp-datosgobar",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/FlorenciaAcu/datosgobar-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/FlorenciaAcu/datosgobar-mcp/issues"
+  },
   "main": "dist/index.js",
   "scripts": {
     "build": "tsc",
@@ -10,11 +32,9 @@
     "test:prod": "node test/smoke.mjs https://datos.florenciaux.com/mcp",
     "predeploy": "npm run build && npm test",
     "deploy": "wrangler deploy",
-    "postdeploy": "npm run test:prod"
+    "postdeploy": "npm run test:prod",
+    "espejo": "node scripts/espejo.mjs"
   },
-  "keywords": [],
-  "author": "",
-  "license": "MIT",
   "type": "module",
   "bin": {
     "datosgobar-mcp": "dist/index.js"
@@ -29,9 +49,5 @@
     "typescript": "^5.9.3",
     "wrangler": "^4.176.0",
     "@modelcontextprotocol/client": "^2.6.0"
-  },
-  "repository": {
-    "type": "git",
-    "url": "https://github.com/FlorenciaAcu/datosgobar-mcp.git"
   }
 }

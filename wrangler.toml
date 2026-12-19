@@ -4,6 +4,17 @@ compatibility_date = "2026-12-01"
 compatibility_flags = ["nodejs_compat"]
 workers_dev = true
 
+# Archivos del ícono (assets/) como módulos: el SVG como texto, los PNG e ICO como bytes.
+[[rules]]
+type = "Text"
+globs = ["**/*.svg"]
+fallthrough = false
+
+[[rules]]
+type = "Data"
+globs = ["**/*.png", "**/*.ico"]
+fallthrough = false
+
 # Registros de cada pedido y de los errores, visibles en el panel de Cloudflare (Workers > datosgobar-mcp > Observability).
 # No guardan la conversación: solo el pedido al endpoint, su resultado y los errores.
 [observability]
@@ -55,3 +66,9 @@ new_sqlite_classes = ["Relay"]
 [[migrations]]
 tag = "v2"
 deleted_classes = ["Relay"]
+
+# Copias diarias de los archivos de Energía y Minería, que no aceptan conexiones desde fuera de Argentina (19/12/2026).
+# Las escribe scripts/espejo.mjs desde una conexión en Argentina; el Worker las lee en src/espejo.ts. Plan gratuito de KV.
+[[kv_namespaces]]
+binding = "ESPEJO"
+id = "d809ec4a92454d4ba81dccbabbf6e047"

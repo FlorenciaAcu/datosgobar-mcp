@@ -108,8 +108,9 @@ if (fueraDeArgentina) {
   const ds = await call("ver_dataset", { id: busq.resultados[0].id });
   recurso = { recurso_id: ds.recursos.find((r) => r.formato === "CSV").id };
   if (remoteUrl) {
-    const bloqueado = await call("leer_recurso", { ...recurso, filas: 1 }, { expectError: true });
-    check(/versión local/.test(bloqueado ?? ""), "Energía bloqueado: el error explica que se use la versión local");
+    // Energía no acepta conexiones desde la nube: se lee la copia diaria (scripts/espejo.mjs) y la respuesta lo avisa.
+    const copia = await call("leer_recurso", { ...recurso, filas: 1 });
+    check(copia?.filas?.length === 1 && !!copia?.copia?.descargada, "Energía: en la nube lee la copia diaria y avisa que es una copia");
     const nombres = await call("ver_dataset", { id: "nombres-propios-en-argentina" });
     recurso = { recurso_id: nombres.recursos.find((r) => r.formato === "CSV").id };
     caso = casoNombres;
@@ -366,6 +367,21 @@ for (const [herramienta, resp] of Object.entries(respuestasConLinks)) {
 if (!fueraDeArgentina) check(/^https:\/\/datos\.gob\.ar\/dataset\//.test(nivel?.series?.[0]?.ficha_dataset ?? ""), "links: obtener_series encuentra la ficha del IPC en datos.gob.ar");
 
 // ---------- Ícono del conector ----------
+
+// Copias de Energía y Minería (solo en la nube): existen, están al día y son idénticas al original.
+if (remoteUrl) {
+  const URL_MINERIA = "https://www.mecon.gob.ar/dataset/Comercio/expominerales-siacam.csv";
+  const expo = await call("leer_recurso", { url: URL_MINERIA, filas: 3, contar: true });
+  check(!!expo?.copia?.descargada && expo.filas?.length === 3, "Minería: exportaciones por mineral se leen desde la copia diaria");
+  // La copia se verifica todos los días desde Argentina (tarea programada): si pasan más de 3 días, algo dejó de correr.
+  const dias = expo?.copia?.verificada ? (Date.now() - Date.parse(expo.copia.verificada)) / 864e5 : Infinity;
+  check(dias <= 3, `Copias: la última verificación contra el original fue hace ${Number.isFinite(dias) ? dias.toFixed(1) : "?"} días (máximo 3)`);
+  // Desde Argentina se puede comparar con el archivo original: misma cantidad de filas.
+  if (!fueraDeArgentina && expo?.filas_leidas) {
+    const original = (await (await fuente(URL_MINERIA)).text()).trim().split(/\r?\n/).length - 1;
+    check(expo.filas_leidas === original, `Minería: la copia tiene las mismas filas que el original (${original})`);
+  }
+}
 
 const info = client.getServerVersion();
 check(info?.icons?.some((i) => i.mimeType === "image/svg+xml") && info.icons.some((i) => i.mimeType === "image/png"), "ícono: el servidor declara su ícono en SVG y PNG");
