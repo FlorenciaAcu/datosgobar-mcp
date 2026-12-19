@@ -206,18 +206,58 @@ function ultimoYAnio(filas: Record<string, string>[], periodo: (f: Record<string
 
 const anioAntes = (p: string) => (p.includes("-T") ? `${Number(p.slice(0, 4)) - 1}${p.slice(4)}` : mesAnterior(p, 12));
 
-/** Ranking del último período por una columna (empresa, provincia), con participación sobre el total. */
+/** Ranking del último mes por una columna (empresa, provincia), con participación sobre el total y el mismo mes un año antes.
+ *  Las variaciones se calculan acá y no en el modelo: cruzar dos meses a mano es donde aparecen errores de transcripción. */
 function ranking(filas: Record<string, string>[], col: string, valorCol: string, top: number, d = 0) {
   const ultimo = filas.map(mesDe).sort().at(-1)!;
-  const del = filas.filter((f) => mesDe(f) === ultimo);
-  const total = del.reduce((s, f) => s + (num(f[valorCol]) || 0), 0);
-  const filasTop = del
-    .map((f) => ({ nombre: f[col], valor: num(f[valorCol]) || 0 }))
-    .filter((x) => x.valor > 0)
-    .sort((a, b) => b.valor - a.valor)
-    .slice(0, top)
-    .map((x) => ({ [col]: x.nombre, valor: r(x.valor, d), participacion_pct: r((x.valor / total) * 100, 1) }));
-  return { periodo: ultimo, total, filas: filasTop };
+  const previo = mesAnterior(ultimo, 12);
+  const sumar = (mes: string) => {
+    const m = new Map<string, number>();
+    for (const f of filas) if (mesDe(f) === mes) m.set(f[col], (m.get(f[col]) ?? 0) + (num(f[valorCol]) || 0));
+    return m;
+  };
+  const actual = sumar(ultimo);
+  const antes = sumar(previo);
+  const hayPrevio = antes.size > 0;
+  const total = [...actual.values()].reduce((s, v) => s + v, 0);
+  const totalPrevio = [...antes.values()].reduce((s, v) => s + v, 0);
+  const fila = (nombre: string) => {
+    const v = actual.get(nombre) ?? 0;
+    const p = antes.get(nombre) ?? 0;
+    return {
+      [col]: nombre,
+      valor: r(v, d),
+      participacion_pct: r((v / total) * 100, 1),
+      ...(hayPrevio && { valor_un_anio_antes: r(p, d), cambio: r(v - p, d), variacion_pct: p > 0 ? pct(v, p) : null }),
+    };
+  };
+  const filasTop = [...actual].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]).slice(0, top).map(([n]) => fila(n));
+  // Quién explica el cambio total: las mayores subas y bajas, entre todos (no solo los primeros del ranking).
+  const nombres = [...new Set([...actual.keys(), ...antes.keys()])];
+  const cambios = nombres.map((n) => ({ n, c: (actual.get(n) ?? 0) - (antes.get(n) ?? 0) })).filter((x) => x.c !== 0);
+  return {
+    periodo: ultimo,
+    previo: hayPrevio ? previo : undefined,
+    total,
+    cambioTotal: hayPrevio ? total - totalPrevio : undefined,
+    filas: filasTop,
+    subas: hayPrevio ? [...cambios].sort((a, b) => b.c - a.c).slice(0, 5).filter((x) => x.c > 0).map((x) => fila(x.n)) : [],
+    bajas: hayPrevio ? [...cambios].sort((a, b) => a.c - b.c).slice(0, 5).filter((x) => x.c < 0).map((x) => fila(x.n)) : [],
+  };
+}
+
+/** Indicador con las mayores subas y bajas de un ranking, frente al mismo mes un año antes. */
+function indicadorCambios(k: ReturnType<typeof ranking>, que: string, unidad: string, f: Fuente, l: Pick<Lectura, "copia">, nota: string): Indicador | undefined {
+  if (!k.previo || k.cambioTotal === undefined) return undefined;
+  return {
+    indicador: `Quién explica el cambio de ${que} en un año`,
+    valor: r(k.cambioTotal, 0),
+    unidad: `${unidad} de diferencia entre ${k.previo} y ${k.periodo}`,
+    periodo: k.periodo,
+    detalle: [{ mayores_subas: k.subas }, { mayores_bajas: k.bajas }],
+    nota,
+    fuente: fuente(f, l),
+  };
 }
 
 type Calculo = (leer: Leer, provincia?: string) => Promise<Indicador | Indicador[]>;
@@ -296,20 +336,24 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
         async calcular(leer, provincia) {
           if (provincia) throw new Error("el archivo por empresa no se abre por provincia");
           const res: Indicador[] = [];
-          for (const [f, col, nombre, unidad, div] of [
-            [F.petroleoEmpresa, "produccion_petroleo_promedio_dia_m3", "petróleo", "m³ por día", 1],
-            [F.gasEmpresa, "produccion_gas_promedio_dia_mm3", "gas", "miles de m³ por día", 1],
+          for (const [f, col, nombre, unidad] of [
+            [F.petroleoEmpresa, "produccion_petroleo_promedio_dia_m3", "petróleo", "m³ por día"],
+            [F.gasEmpresa, "produccion_gas_promedio_dia_mm3", "gas", "miles de m³ por día"],
           ] as const) {
             const l = await leer(f.url);
             const k = ranking(l.filas, "empresa", col, 10);
+            const notaEmpresas =
+              "Una misma compañía puede figurar con más de una razón social, y la compra o venta de áreas pasa producción de una empresa a otra: un cambio por empresa no siempre es producción nueva.";
             res.push({
-              indicador: `Principales operadoras de ${nombre} (último mes)`,
+              indicador: `Principales operadoras de ${nombre} (último mes, con el mismo mes un año antes)`,
               periodo: k.periodo,
               unidad,
-              detalle: k.filas.map((x) => ({ ...x, valor: r(Number(x.valor) / div, 0) })),
-              nota: "Participación sobre el total producido por todas las empresas ese mes. Una misma compañía puede figurar con más de una razón social.",
+              detalle: k.filas,
+              nota: `Participación sobre el total producido por todas las empresas ese mes. ${notaEmpresas}`,
               fuente: fuente(f, l),
             });
+            const cambios = indicadorCambios(k, `la producción de ${nombre} por empresa`, unidad, f, l, notaEmpresas);
+            if (cambios) res.push(cambios);
           }
           return res;
         },
@@ -320,7 +364,12 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
           if (provincia) throw new Error("ya se filtró por provincia");
           const l = await leer(F.petroleoProvincia.url);
           const k = ranking(l.filas, "provincia", "produccion_petroleo_promedio_dia_m3", 10);
-          return { indicador: "Producción de petróleo por provincia (último mes)", periodo: k.periodo, unidad: "m³ por día", detalle: k.filas, fuente: fuente(F.petroleoProvincia, l) };
+          const res: Indicador[] = [
+            { indicador: "Producción de petróleo por provincia (último mes, con el mismo mes un año antes)", periodo: k.periodo, unidad: "m³ por día", detalle: k.filas, fuente: fuente(F.petroleoProvincia, l) },
+          ];
+          const cambios = indicadorCambios(k, "la producción de petróleo por provincia", "m³ por día", F.petroleoProvincia, l, "Diferencia de producción diaria promedio entre los dos meses.");
+          if (cambios) res.push(cambios);
+          return res;
         },
       },
     ],

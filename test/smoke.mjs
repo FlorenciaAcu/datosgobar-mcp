@@ -354,6 +354,25 @@ const neuquen = await call("panorama_sector", { sector: "petroleo_gas", provinci
 const nacional = ind("petroleo_gas", "Producción de petróleo")?.valor;
 check(neuquen?.indicadores?.[0]?.valor > 0 && neuquen.indicadores[0].valor < nacional, "panorama petróleo en Neuquén: menor que el total del país");
 check(neuquen?.no_disponibles?.length > 0 && neuquen.no_disponibles.every((n) => n.motivo), "panorama con provincia: explica qué indicadores no tienen apertura provincial");
+// La comparación con un año antes la calcula el conector (no el modelo): se verifica contra el archivo original.
+const porProvincia = ind("petroleo_gas", "Producción de petróleo por provincia");
+const fichaNqn = porProvincia?.detalle?.find((x) => x.provincia === "Neuquén");
+const cambiosProv = ind("petroleo_gas", "Quién explica el cambio de la producción de petróleo por provincia");
+if (fichaNqn && cambiosProv) {
+  const [a, m] = cambiosProv.unidad.match(/entre (\d{4})-(\d{2})/).slice(1);
+  const orig = await call("leer_recurso", {
+    url: porProvincia.fuente.descarga,
+    filtros: [
+      { columna: "provincia", operador: "igual", valor: "Neuquén" },
+      { columna: "anio", operador: "igual", valor: a },
+      { columna: "mes", operador: "igual", valor: String(Number(m)) },
+    ],
+  });
+  const valorOrig = orig?.filas?.length === 1 ? Number(orig.filas[0].produccion_petroleo_promedio_dia_m3) : NaN;
+  check(Math.abs(valorOrig - fichaNqn.valor_un_anio_antes) <= 1, `panorama petróleo: Neuquén un año antes coincide con el archivo original (${fichaNqn.valor_un_anio_antes} y ${valorOrig})`);
+  check(Math.abs(fichaNqn.valor - fichaNqn.valor_un_anio_antes - fichaNqn.cambio) <= 1, "panorama petróleo: el cambio de Neuquén es la resta de los dos meses");
+  check(cambiosProv.detalle?.[0]?.mayores_subas?.[0]?.provincia === "Neuquén", "panorama petróleo: Neuquén es la provincia que más explica el cambio");
+} else check(false, "panorama petróleo: trae la comparación por provincia con un año antes");
 const caba = await call("panorama_sector", { sector: "telecomunicaciones", provincia: "Ciudad Autónoma de Buenos Aires" });
 check(caba?.indicadores?.some((i) => i.indicador.includes("cada 100 hogares")), "panorama telecomunicaciones: 'Ciudad Autónoma de Buenos Aires' encuentra a CABA");
 const inexistente = await call("panorama_sector", { sector: "mineria", provincia: "Narnia" });
