@@ -148,6 +148,18 @@ if (!fueraDeArgentina && !salud?.total) { failures++; console.log("FAIL filtro p
 
 const series = await call("buscar_series", { consulta: "ipc nacional nivel general", limite: 3 });
 if (series?.[0]?.discontinuada) { failures++; console.log("FAIL serie discontinuada en primer lugar"); }
+// El buscador de la API no devuelve el IPC nacional: tiene que llegar primero por la lista de series clave.
+check(series?.[0]?.id === "148.3_INIVELNAL_DICI_M_26" && series[0].destacada, "buscar_series: 'ipc nacional nivel general' trae primero el IPC nacional del INDEC");
+const emae = await call("buscar_series", { consulta: "EMAE actividad económica", limite: 5 });
+check(emae?.[0]?.id === "143.3_NO_PR_2004_A_21", "buscar_series: 'EMAE' trae primero el EMAE base 2004 vigente");
+// Cada serie clave sigue existiendo y tiene datos del último año y medio (si no, hay que actualizar src/seriesClave.ts).
+{
+  const { TODAS_LAS_SERIES_CLAVE } = await import("../dist/seriesClave.js");
+  const meta = await (await fuente(`https://apis.datos.gob.ar/series/api/series/?ids=${TODAS_LAS_SERIES_CLAVE.join(",")}&metadata=full&limit=1`)).json();
+  const limite = new Date(Date.now() - 548 * 864e5).toISOString().slice(0, 10);
+  const vencidas = (meta.meta ?? []).slice(1).filter((m) => m.field.time_index_end < limite).map((m) => m.field.id);
+  check(meta.meta?.length === TODAS_LAS_SERIES_CLAVE.length + 1 && vencidas.length === 0, `series clave: las ${TODAS_LAS_SERIES_CLAVE.length} existen y están vigentes${vencidas.length ? ` (vencidas: ${vencidas.join(", ")})` : ""}`);
+}
 const nivel = await call("obtener_series", { ids: ["148.3_INIVELNAL_DICI_M_26"], ultimos: 13 });
 const ia = await call("obtener_series", { ids: ["148.3_INIVELNAL_DICI_M_26"], ultimos: 3, representacion: "percent_change_a_year_ago" });
 // La interanual debe llegar a la misma fecha que el nivel y coincidir con el cálculo manual.
@@ -365,7 +377,11 @@ if (remoteUrl) {
     check(r.status === 200 && r.headers.get("content-type") === tipo && bytes > 100, `ícono: ${ruta} responde ${tipo} (${r.status}, ${bytes} bytes)`);
   }
   const raiz = await (await fetch(base + "/", { redirect: "manual" })).text();
-  check(raiz.includes('rel="icon"') && raiz.includes("florenciaux.com/mcp-datosgobar"), "ícono: la raíz declara el ícono y manda a la página del conector");
+  check(raiz.includes('rel="icon"') && raiz.includes("florenciaux.com/mcp-datosgobar"), "ícono: la raíz declara el ícono y enlaza la página del conector");
+  // Sin redirección ni canónica hacia el portfolio: si no, Google le asigna el ícono de florenciaux.com.
+  check(!raiz.includes("http-equiv=\"refresh\"") && raiz.includes('rel="canonical" href="https://datos.florenciaux.com/"'), "ícono: la raíz es una página propia (sin redirección, canónica a sí misma)");
+  const robots = await fetch(base + "/robots.txt", { redirect: "manual" });
+  check(robots.status === 200 && (await robots.text()).includes("Allow: /"), "robots.txt permite indexar la raíz");
 }
 
 await client.close();

@@ -96,12 +96,26 @@ function icono(pathname: string): Response | undefined {
   }
 }
 
-/** La raíz responde una página mínima con el ícono y manda a la página del conector. Una redirección directa haría que los
- *  servicios de favicon tomen el ícono del portfolio. */
-const RAIZ = `<!doctype html><html lang="es"><head><meta charset="utf-8"><title>MCP datos.gob.ar</title>
+/** La raíz es una página propia, sin redirección ni canónica hacia el portfolio: así Google (y los clientes que toman el ícono
+ *  de Google, como claude.ai) le asignan este ícono y no el de florenciaux.com. La explicación completa está en LANDING. */
+const RAIZ = `<!doctype html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MCP datos.gob.ar: datos abiertos de Argentina para asistentes de IA</title>
+<meta name="description" content="Conector MCP para consultar los datos abiertos del Estado argentino (datos.gob.ar) desde Claude, ChatGPT y otros asistentes, con la fuente de cada número.">
+<link rel="canonical" href="https://datos.florenciaux.com/">
 <link rel="icon" href="/favicon.svg" type="image/svg+xml"><link rel="icon" href="/favicon.ico" sizes="32x32"><link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<link rel="canonical" href="${LANDING}"><meta http-equiv="refresh" content="0; url=${LANDING}"></head>
-<body><p><a href="${LANDING}">MCP datos.gob.ar</a></p></body></html>`;
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0b0c;color:#e8e8ea;font:16px/1.6 system-ui,sans-serif}
+main{max-width:34rem;padding:2rem}img{width:56px;height:56px}h1{font-size:1.6rem;line-height:1.25;margin:1rem 0 .5rem}
+code{background:#1c1c1f;padding:.15rem .4rem;border-radius:4px;color:#00e5ff}a{color:#ff4d94}p{color:#b8b8bd}</style></head>
+<body><main><img src="/icon.svg" alt="" width="56" height="56">
+<h1>MCP datos.gob.ar</h1>
+<p>Conector para consultar los datos abiertos del Estado argentino desde tu asistente de IA, con la fuente de cada número.</p>
+<p>Dirección del conector: <code>https://datos.florenciaux.com/mcp</code></p>
+<p><a href="${LANDING}">Cómo conectarlo y qué puede hacer</a> · <a href="https://github.com/FlorenciaAcu/datosgobar-mcp">Código en GitHub</a></p>
+<p style="font-size:.85rem">Proyecto independiente, no oficial. Usa los datos de <a href="https://datos.gob.ar/">datos.gob.ar</a>.</p>
+</main></body></html>`;
+
+const ROBOTS = "User-agent: *\nAllow: /\nDisallow: /mcp\n";
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
@@ -109,6 +123,7 @@ export default {
     const archivoIcono = icono(pathname);
     if (archivoIcono) return archivoIcono;
     if (pathname === "/") return new Response(RAIZ, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": CACHE_ICONO } });
+    if (pathname === "/robots.txt") return new Response(ROBOTS, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": CACHE_ICONO } });
     if (pathname !== "/mcp") return Response.redirect(LANDING, 301);
 
     // Límite por IP (Cloudflare pone CF-Connecting-IP y no se puede falsificar desde afuera).

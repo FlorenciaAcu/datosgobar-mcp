@@ -1,6 +1,6 @@
 {
   "name": "datosgobar-mcp",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Servidor MCP para el portal de datos abiertos de Argentina (datos.gob.ar)",
   "main": "dist/index.js",
   "scripts": {

@@ -1,6 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { buildUrl, fetchJson } from "./http.js";
+import { seriesClave } from "./seriesClave.js";
 import { leerArchivo } from "./archivos.js";
 import { fold } from "./csv.js";
 import { ICONO_BASE } from "./icono.js";
@@ -120,7 +121,7 @@ const server = new McpServer(
   {
     name: "datosgobar",
     title: "datos.gob.ar",
-    version: "0.3.0",
+    version: "0.3.1",
     websiteUrl: "https://www.florenciaux.com/mcp-datosgobar",
     icons: [
       { src: `${ICONO_BASE}/icon.svg`, mimeType: "image/svg+xml", sizes: ["any"] },
@@ -390,13 +391,36 @@ server.registerTool(
   },
   safe(async ({ consulta, limite }) => {
     // Pido de más y dejo las discontinuadas al final: la API las rankea primero con frecuencia.
-    const r = await fetchJson(buildUrl(`${SERIES}/search/`, { q: consulta, limit: Math.min(100, limite * 3) }), 40_000, 2, CACHE_SERIES);
+    const idsClave = seriesClave(consulta);
+    const [r, clave] = await Promise.all([
+      fetchJson(buildUrl(`${SERIES}/search/`, { q: consulta, limit: Math.min(100, limite * 3) }), 40_000, 2, CACHE_SERIES),
+      idsClave.length
+        ? fetchJson(buildUrl(`${SERIES}/series/`, { ids: idsClave.join(","), metadata: "full", limit: 1 }), 30_000, 1, CACHE_SERIES).catch(() => null)
+        : null,
+    ]);
+    // Los indicadores clave van primero, con sus datos actuales de la API; si esa consulta falla, queda solo la búsqueda.
+    const destacadas = ((clave?.meta as any[] | undefined) ?? []).slice(1).map((m) => ({
+      id: m.field.id,
+      descripcion: m.field.description,
+      unidades: m.field.units,
+      frecuencia: m.field.frequency,
+      desde: m.field.time_index_start,
+      hasta: m.field.time_index_end,
+      dataset: m.dataset?.title,
+      fuente: m.dataset?.source,
+      descarga_csv: descargaSeries({ ids: m.field.id }),
+      destacada: true,
+    }));
+    const yaEstan = new Set(destacadas.map((d) => d.id));
     const isDisc = (s: any) => /discontinuada/i.test(s.dataset?.title ?? "");
     // Una serie sin datos en los últimos 18 meses probablemente dejó de actualizarse: va después de las vigentes.
     const isVieja = (s: any) => ((frescura(s.field?.time_index_end).meses_de_antiguedad as number | undefined) ?? 0) > 18;
     const peso = (s: any) => Number(isDisc(s)) * 2 + Number(isVieja(s));
-    const sorted = [...(r.data as any[])].sort((a, b) => peso(a) - peso(b)).slice(0, limite);
-    return sorted.map((s) => ({
+    const sorted = [...(r.data as any[])]
+      .filter((s) => !yaEstan.has(s.field.id))
+      .sort((a, b) => peso(a) - peso(b))
+      .slice(0, Math.max(0, limite - destacadas.length));
+    return [...destacadas, ...sorted.map((s) => ({
       id: s.field.id,
       descripcion: s.field.description,
       unidades: s.field.units,
@@ -408,7 +432,7 @@ server.registerTool(
       descarga_csv: descargaSeries({ ids: s.field.id }),
       discontinuada: isDisc(s) || undefined,
       desactualizada: (!isDisc(s) && isVieja(s)) || undefined,
-    }));
+    }))];
   }),
 );
 
