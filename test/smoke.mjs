@@ -408,9 +408,12 @@ function linksDe(obj, out = []) {
   return out;
 }
 async function abre(url) {
+  // Fuera de Argentina, datos.gob.ar sirve el portal anterior y puede tardar minutos: ahí solo se informa como aviso,
+  // así que se espera menos para que la corrida no pase el límite de tiempo de GitHub Actions.
+  const espera = fueraDeArgentina && new URL(url).hostname === "datos.gob.ar" ? 15_000 : 60_000;
   for (const method of ["HEAD", "GET"]) {
     try {
-      const r = await fetch(url, { method, redirect: "follow", headers: method === "GET" ? { Range: "bytes=0-1023" } : {}, signal: AbortSignal.timeout(60_000) });
+      const r = await fetch(url, { method, redirect: "follow", headers: method === "GET" ? { Range: "bytes=0-1023" } : {}, signal: AbortSignal.timeout(espera) });
       await r.body?.cancel().catch(() => {});
       if (r.status < 400) return r.status;
       if (method === "GET") return r.status;
