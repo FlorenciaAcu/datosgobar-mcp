@@ -189,9 +189,17 @@ export default {
       if (!success) return demasiadosPedidos();
     }
     if (esApi) return request.method === "GET" ? apiPanorama(new URL(request.url)) : json({ error: "Solo GET." }, 405);
-    // El conteo lee una copia del pedido y corre aparte: no demora la respuesta y, si falla, no la afecta.
-    const conteo = registrarUso(env.USO, request.clone()).catch(() => {});
-    ctx?.waitUntil(conteo);
-    return handleMcpRequest(request);
+    // El conteo lee copias del pedido y de la respuesta y corre aparte: no demora la respuesta y, si falla, no la afecta.
+    const pedido = request.clone();
+    const inicio = Date.now();
+    let respuesta: Response | undefined;
+    try {
+      respuesta = await handleMcpRequest(request);
+      return respuesta;
+    } finally {
+      // Si el conector lanzó una excepción, respuesta queda vacía y la consulta se cuenta como fallo_servidor.
+      const conteo = registrarUso(env.USO, pedido, respuesta?.clone(), Date.now() - inicio).catch(() => {});
+      ctx?.waitUntil(conteo);
+    }
   },
 };

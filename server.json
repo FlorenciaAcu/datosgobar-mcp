@@ -1,0 +1,23 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.FlorenciaAcu/datosgobar-mcp",
+  "title": "datos.gob.ar (no oficial)",
+  "description": "Conector no oficial de datos abiertos de Argentina: datasets, series de tiempo, Georef e industrias",
+  "version": "0.4.10",
+  "websiteUrl": "https://www.florenciaux.com/mcp-datosgobar",
+  "repository": {
+    "url": "https://github.com/FlorenciaAcu/datosgobar-mcp",
+    "source": "github",
+    "id": "1502937438"
+  },
+  "icons": [
+    { "src": "https://datos.florenciaux.com/icon.svg", "mimeType": "image/svg+xml", "sizes": ["any"] },
+    { "src": "https://datos.florenciaux.com/icon.png", "mimeType": "image/png", "sizes": ["512x512"] }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://datos.florenciaux.com/mcp"
+    }
+  ]
+}
