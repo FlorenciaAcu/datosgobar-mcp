@@ -10,7 +10,7 @@ import { claveProvincia, esProvincia, nombreSector, panorama, PROVINCIAS, SECTOR
 import { panoramaGuardado } from "./espejo.js";
 
 /** Versión del conector: se informa al cliente y separa el caché entre publicaciones. */
-const VERSION = "0.4.10";
+const VERSION = "0.4.11";
 
 const CKAN = "https://datos.gob.ar/api/3/action";
 const SERIES = "https://apis.datos.gob.ar/series/api";
@@ -319,8 +319,13 @@ server.registerTool(
   {
     title: "Ver dataset",
     description:
-      "Devuelve el detalle de un dataset: descripción, organismo, licencia, periodicidad, cobertura temporal y la lista de recursos (archivos) con su id, formato y URL.",
-    inputSchema: z.object({ id: z.string().describe("id o nombre del dataset (campo 'id' de buscar_datasets)") }),
+      "Devuelve el detalle de un dataset del catálogo: descripción, organismo, licencia, periodicidad, cobertura temporal y la lista de recursos (archivos) con su id, formato y URL. " +
+      "Se usa después de buscar_datasets, para elegir qué archivo leer: el contenido de un archivo se lee con leer_recurso (CSV, XLSX o ZIP). " +
+      "Para indicadores en el tiempo (IPC, tipo de cambio, actividad) suele ser más directo buscar_series. " +
+      "Si el id no existe, devuelve un error que pide buscarlo con buscar_datasets. 'metadata_modificada' es la fecha de la ficha, no garantiza que los datos estén al día.",
+    inputSchema: z.object({
+      id: z.string().describe("id del dataset: el campo 'id' de buscar_datasets, que es el mismo nombre corto de su URL en el portal (p. ej. 'produccion-de-petroleo-y-gas-tablas-dinamicas')"),
+    }),
     annotations: READ_ONLY,
   },
   safe(async ({ id }) => {
@@ -470,10 +475,13 @@ server.registerTool(
   {
     title: "Buscar series de tiempo",
     description:
-      "Busca series de tiempo oficiales de Argentina en la API de Series de Tiempo: producción de petróleo y gas (total y por empresa), energía, minería, exportaciones e importaciones, IPC, tipo de cambio, EMAE, salarios, empleo, entre otras. Devuelve ids para obtener_series.",
+      "Busca series de tiempo oficiales de Argentina en la API de Series de Tiempo: producción de petróleo y gas (total y por empresa), energía, minería, exportaciones e importaciones, IPC, tipo de cambio, EMAE, salarios, empleo, canastas básicas, entre otras. " +
+      "Devuelve ids, no valores: los valores se traen con obtener_series. Cada resultado trae descripción, unidades, frecuencia, primera y última fecha con datos ('desde' y 'hasta'), dataset y fuente. " +
+      "Orden: primero los indicadores clave (destacada: true), después las series vigentes y al final las marcadas 'desactualizada' (sin datos hace más de 18 meses) o 'discontinuada'. Revisar 'hasta' antes de elegir. " +
+      "Si nada coincide, devuelve una lista vacía: probar con menos palabras o sinónimos. Para archivos y tablas (no series) usar buscar_datasets; para traducir actividades o departamentos a códigos, buscar_codigos.",
     inputSchema: z.object({
-          consulta: z.string().describe("p. ej. 'ipc nacional nivel general' o 'tipo de cambio'"),
-          limite: z.number().int().min(1).max(50).default(10),
+          consulta: z.string().describe("Palabras clave en español, sin necesidad de tildes. p. ej. 'ipc nacional nivel general', 'tipo de cambio', 'canasta basica total', 'produccion petroleo neuquen'"),
+          limite: z.number().int().min(1).max(50).default(10).describe("Cantidad máxima de series a devolver, de 1 a 50 (10 por defecto)"),
         }),
     annotations: READ_ONLY,
   },
@@ -529,9 +537,13 @@ server.registerTool(
   {
     title: "Obtener valores de series",
     description:
-      "Trae valores de una o más series por id. Permite rango de fechas, últimos N valores, variaciones y cambio de frecuencia. Al agregar por año o trimestre, la API omite el período en curso: si pasa, la respuesta trae aviso_periodo_incompleto.",
+      "Trae los valores de una a diez series por id (ids que da buscar_series). Permite rango de fechas, últimos N valores, variaciones y cambio de frecuencia. " +
+      "Devuelve 'datos' como filas [fecha, valor de cada serie en el orden de 'ids'], de la más antigua a la más reciente, más la ficha y la fuente de cada serie, la fecha del último dato y un link de descarga en CSV. " +
+      "Las variaciones son proporciones (0.31 = 31 %). Sin 'ultimos' trae como máximo los 1000 valores más recientes y avisa si hay más. " +
+      "Al agregar por año o trimestre, la API omite el período en curso: si pasa, la respuesta trae aviso_periodo_incompleto. " +
+      "Para llevar montos en pesos a valores de hoy usar ajustar_por_inflacion; para buscar ids, buscar_series.",
     inputSchema: z.object({
-          ids: z.array(z.string()).min(1).max(10),
+          ids: z.array(z.string()).min(1).max(10).describe("De 1 a 10 ids de series (campo 'id' de buscar_series), p. ej. ['148.3_INIVELNAL_DICI_M_26']"),
           desde: z.string().optional().describe("YYYY-MM-DD"),
           hasta: z.string().optional().describe("YYYY-MM-DD"),
           ultimos: z.number().int().min(1).max(1000).optional().describe("Solo los últimos N valores"),
@@ -540,7 +552,10 @@ server.registerTool(
             .default("value")
             .describe("value=nivel; percent_change=var. % vs período anterior; percent_change_a_year_ago=var. % interanual"),
           frecuencia: z.enum(["day", "week", "month", "quarter", "semester", "year"]).optional().describe("Agregar a una frecuencia menor"),
-          agregacion: z.enum(["avg", "sum", "end_of_period", "min", "max"]).optional(),
+          agregacion: z
+            .enum(["avg", "sum", "end_of_period", "min", "max"])
+            .optional()
+            .describe("Cómo agregar al cambiar de frecuencia: avg=promedio (por defecto de la API), sum=suma (para flujos como producción o ventas), end_of_period=último valor del período (para precios o stocks), min, max"),
         }),
     annotations: READ_ONLY,
   },
@@ -786,8 +801,14 @@ server.registerTool(
   "georef_ubicar",
   {
     title: "Ubicar coordenadas",
-    description: "Dadas coordenadas, devuelve provincia, departamento y municipio (con sus ids oficiales).",
-    inputSchema: z.object({ lat: z.number().min(-90).max(90), lon: z.number().min(-180).max(180) }),
+    description:
+      "Dadas unas coordenadas, devuelve la provincia, el departamento y el municipio donde caen, con sus ids oficiales (API Georef). " +
+      "Fuera de Argentina, o en el mar, esos campos vuelven con id y nombre en null. " +
+      "Para el camino inverso (de un nombre o una dirección a su forma oficial y coordenadas) usar georef_normalizar.",
+    inputSchema: z.object({
+      lat: z.number().min(-90).max(90).describe("Latitud en grados decimales (WGS84). En Argentina es negativa, p. ej. -38.95"),
+      lon: z.number().min(-180).max(180).describe("Longitud en grados decimales (WGS84). En Argentina es negativa, p. ej. -68.06"),
+    }),
     annotations: READ_ONLY,
   },
   safe(async ({ lat, lon }) => {
@@ -810,12 +831,17 @@ server.registerTool(
   {
     title: "Normalizar lugar",
     description:
-      "Normaliza nombres de provincias, departamentos, municipios, localidades, calles o direcciones a su forma oficial, con id y centroide. Útil para cruzar datasets que escriben los lugares distinto.",
+      "Normaliza nombres de provincias, departamentos, municipios, localidades, calles o direcciones a su forma oficial, con id y centroide (API Georef). " +
+      "Sirve para cruzar datasets que escriben los lugares distinto y para obtener los ids que usan otros datos oficiales. " +
+      "Devuelve 'total' (cuántos lugares coinciden) y 'resultados' (los primeros, ordenados por parecido). Un nombre repetido en varias provincias, como 'San Martín', trae varios resultados: acotar con 'provincia'. " +
+      "Si nada coincide, total es 0. Para el camino inverso (de coordenadas a provincia y municipio) usar georef_ubicar.",
     inputSchema: z.object({
-          tipo: z.enum(["provincia", "departamento", "municipio", "localidad", "calle", "direccion"]),
-          nombre: z.string().describe("p. ej. 'cordoba', 'la matanza', 'Av. Corrientes 1500'"),
-          provincia: z.string().optional().describe("Acota la búsqueda a una provincia (nombre o id)"),
-          max: z.number().int().min(1).max(50).default(5),
+          tipo: z
+            .enum(["provincia", "departamento", "municipio", "localidad", "calle", "direccion"])
+            .describe("Qué tipo de lugar es. 'direccion' espera calle y altura; 'calle', solo el nombre de la calle"),
+          nombre: z.string().describe("Nombre o dirección tal como aparece en los datos, con o sin tildes. p. ej. 'cordoba', 'la matanza', 'Av. Corrientes 1500'"),
+          provincia: z.string().optional().describe("Acota la búsqueda a una provincia (nombre o id oficial, p. ej. 'Neuquén' o '58')"),
+          max: z.number().int().min(1).max(50).default(5).describe("Cantidad máxima de resultados, de 1 a 50 (5 por defecto). 'total' informa cuántos hay en realidad"),
         }),
     annotations: READ_ONLY,
   },
