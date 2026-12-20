@@ -3,7 +3,7 @@
   "name": "io.github.FlorenciaAcu/datosgobar-mcp",
   "title": "datos.gob.ar (unofficial)",
   "description": "Argentina open data (datos.gob.ar, INDEC), unofficial: datasets, CSV/XLSX, series, Georef, sectors",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "websiteUrl": "https://www.florenciaux.com/mcp-datosgobar",
   "repository": {
     "url": "https://github.com/FlorenciaAcu/datosgobar-mcp",

@@ -64,7 +64,11 @@ export function buildUrl(base: string, params: Record<string, string | number | 
   return url.toString();
 }
 
-/** Solo se descargan archivos de dominios del Estado argentino, para no convertir el servidor en un proxy abierto. */
+/** Solo se descargan archivos de dominios del Estado argentino, para no convertir el servidor en un proxy abierto.
+ *  gob.ar y gov.ar están reservados a organismos de gobierno (NIC Argentina); varias provincias usan gov.ar
+ *  (Neuquén, Mendoza, Río Negro, Entre Ríos). */
+export const esDominioDelEstado = (host: string) => /(^|\.)go[bv]\.ar$/.test(host.toLowerCase());
+
 export function assertAllowedHost(rawUrl: string): URL {
   let url: URL;
   try {
@@ -74,8 +78,8 @@ export function assertAllowedHost(rawUrl: string): URL {
   }
   if (!["http:", "https:"].includes(url.protocol)) throw new ApiError("Solo se admiten URLs http(s).");
   const host = url.hostname.toLowerCase();
-  if (!(host === "gob.ar" || host.endsWith(".gob.ar"))) {
-    throw new ApiError(`Por seguridad solo se leen archivos alojados en dominios *.gob.ar (recibido: ${host}).`);
+  if (!esDominioDelEstado(host)) {
+    throw new ApiError(`Por seguridad solo se leen archivos de dominios del Estado argentino, *.gob.ar o *.gov.ar (recibido: ${host}).`);
   }
   return url;
 }

@@ -68,7 +68,7 @@ export const nombreMedida = (m: Medida) => (m.operacion === "contar" ? "cantidad
 
 const MAX_CELL = 300;
 
-/** Sigue redirecciones a mano para validar que cada salto siga en *.gob.ar. */
+/** Sigue redirecciones a mano para validar que cada salto siga en un dominio del Estado (*.gob.ar o *.gov.ar). */
 export async function fetchAllowed(rawUrl: string, signal: AbortSignal, remoto: boolean): Promise<Response> {
   let current = assertAllowedHost(rawUrl);
   // Energía y Economía no aceptan conexiones desde fuera de Argentina: en la nube se lee primero la copia diaria (src/espejo.ts).

@@ -201,7 +201,9 @@ check(d0?.nomenclatura === "AV CORRIENTES 1500, Comuna 1, Ciudad Autónoma de Bu
 const e1 = await call("ver_dataset", { id: "no-existe-este-dataset" }, { expectError: true });
 check(/buscar_datasets/.test(e1 ?? "") || (fueraDeArgentina && /tiempo de espera/i.test(e1 ?? "")), "error de dataset inexistente: sugiere usar buscar_datasets");
 const e2 = await call("leer_recurso", { url: "https://example.com/datos.csv" }, { expectError: true });
-check(/gob\.ar/.test(e2 ?? ""), "error de dominio no permitido: dice que solo se leen dominios gob.ar");
+check(/gob\.ar/.test(e2 ?? "") && /gov\.ar/.test(e2 ?? ""), "error de dominio no permitido: dice que solo se leen dominios del Estado (gob.ar y gov.ar)");
+const e2b = await call("leer_recurso", { url: "https://datos.gov.ar.example.com/x.csv" }, { expectError: true });
+check(/dominios del Estado/.test(e2b ?? ""), "error de dominio: un dominio que solo contiene gov.ar no pasa");
 const e3 = await call("leer_recurso", { ...recurso, filtros: [{ columna: "inexistente", operador: "igual", valor: "x" }] }, { expectError: true });
 check(/Disponibles:/.test(e3 ?? ""), "error de columna inexistente: lista las columnas disponibles");
 
@@ -495,6 +497,27 @@ if (remoteUrl) {
   check(malo.status === 400, `api/panorama: rechaza un sector que no existe (${malo.status})`);
   const robots = await fetch(base + "/robots.txt", { redirect: "manual" });
   check(robots.status === 200 && (await robots.text()).includes("Allow: /"), "robots.txt permite indexar la raíz");
+}
+
+// ---------- Portales provinciales (dominios gov.ar) ----------
+{
+  const busq = await call("buscar_datasets", { consulta: "vaca muerta areas operadora", limite: 3 });
+  const nqn = busq?.fuentes_provinciales?.find((f) => f.provincia === "Neuquén");
+  check(nqn && /neuquen\.gov\.ar/.test(nqn.descarga), "buscar_datasets: ofrece las áreas hidrocarburíferas de Neuquén como fuente provincial");
+  if (nqn) {
+    const areas = await call("leer_recurso", { url: nqn.descarga, filtros: [{ columna: "operador", operador: "contiene", valor: "YPF" }], filas: 5 });
+    check(areas?.filas?.length > 0 && areas.columnas?.includes("titular"), `leer_recurso: lee el portal de Neuquén (gov.ar) y filtra las áreas que opera YPF (${areas?.filas_que_cumplen ?? areas?.filas?.length})`);
+  }
+}
+
+{
+  const busq = await call("buscar_datasets", { consulta: "minas cobre", limite: 3 });
+  const sj = busq?.fuentes_provinciales?.find((f) => f.provincia === "San Juan");
+  check(sj && /sanjuan\.gob\.ar/.test(sj.descarga), "buscar_datasets: ofrece el padrón de minas de San Juan como fuente provincial");
+  if (sj) {
+    const minas = await call("leer_recurso", { url: sj.descarga, filtros: [{ columna: "minerales", operador: "contiene", valor: "Cobre" }], filas: 3 });
+    check(minas?.filas?.length > 0 && minas.columnas?.includes("titular"), "leer_recurso: lee el catastro minero de San Juan y filtra las minas de cobre");
+  }
 }
 
 // ---------- INDEC (Catálogo API-INDEC) ----------

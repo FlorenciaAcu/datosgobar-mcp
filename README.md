@@ -7,7 +7,7 @@
 
 Servidor MCP para consultar el portal de datos abiertos del Estado argentino, [datos.gob.ar](https://datos.gob.ar), sus APIs de Series de Tiempo y Georef, y los datos del INDEC desde su API oficial, desde Claude, ChatGPT o cualquier cliente MCP. Cada respuesta trae la fuente y la fecha del dato.
 
-Versión 0.5.0. Proyecto independiente, no oficial.
+Versión 0.6.0. Proyecto independiente, no oficial.
 
 ## Uso rápido
 
@@ -32,7 +32,7 @@ Habla el protocolo MCP 2026-07-28 y también el de 2025, sin sesiones (SDK v2 de
 | Herramienta | Para qué sirve |
 |---|---|
 | `listar_catalogo` | Temas u organismos del portal, con la cantidad de datasets |
-| `buscar_datasets` | Búsqueda por texto, con filtros por tema, organismo y formato. Con orden `recientes` o `creados`, muestra las novedades del portal |
+| `buscar_datasets` | Búsqueda por texto, con filtros por tema, organismo y formato. Con orden `recientes` o `creados`, muestra las novedades del portal. En petróleo y minería suma fuentes oficiales de provincias: las áreas hidrocarburíferas de Neuquén (operador y socios de cada área) y el padrón de minas de San Juan (titular y minerales) |
 | `ver_dataset` | Detalle de un dataset: periodicidad, cobertura y recursos (archivos) |
 | `leer_recurso` | Lee CSV, XLSX y ZIP con CSV adentro, con filtros y conteo. Agrupa y calcula sumas, promedios, mínimos, máximos y conteos en el servidor, y puede quedarse solo con el período más reciente. Los CSV (también dentro de un ZIP) se leen en streaming, sin descargarlos completos |
 | `panorama_sector` | Cifras más recientes de una industria estratégica, con comparación anual y fuente: petróleo y gas (incluidas la inversión prevista por empresa, las fracturas de pozos, las empresas de servicios de cada zona y los proveedores con nombre del registro nacional de proveedores, de 2021), combustibles, minería (incluidos litio, la cartera de proyectos, empresas de servicios de cada zona, proveedores con nombre y a quién les compran las mineras), electricidad y renovables, y telecomunicaciones. Se puede filtrar por provincia |
@@ -138,7 +138,7 @@ Cuando un archivo no se puede leer desde la nube ni tiene copia, `leer_recurso` 
 - **ZIP sin descargarlo completo.** El ZIP se descomprime a medida que llega y se lee el primer CSV, o el que se pida con `archivo`; el índice del ZIP se pide aparte (con `Range`) para listar todos los archivos que trae. Se corta al descomprimir 10 veces `max_mb`, porque un ZIP chico puede traer un CSV enorme.
 - **XLSX con un lector propio.** Se lee la hoja (la primera, o la que se pida con `hoja`) directo del XML, con [`fflate`](https://github.com/101arrowz/fflate) para descomprimir. No se usa el paquete `xlsx` de npm porque la versión publicada está desactualizada y tiene avisos de seguridad. El tipo de archivo se reconoce por sus primeros bytes, no por el formato que declara el catálogo.
 - **Certificados incompletos.** datos.salud.gob.ar no envía su certificado intermedio y Node rechaza la conexión. La versión local lo agrega (`src/certificados.ts`).
-- **Solo dominios `*.gob.ar`.** El servidor no descarga URLs arbitrarias, y valida cada redirección, para no funcionar como proxy abierto.
+- **Solo dominios del Estado (`*.gob.ar` y `*.gov.ar`).** El servidor no descarga URLs arbitrarias, y valida cada redirección, para no funcionar como proxy abierto. `gov.ar` lo usan varias provincias, como Neuquén, Mendoza y Río Negro.
 - **Variaciones calculadas localmente.** La API de Series omite los últimos 12 meses cuando se le pide `percent_change_a_year_ago` (verificado en diciembre de 2026). Por eso `obtener_series` pide el nivel y calcula las variaciones, y la prueba de humo lo compara con el cálculo manual.
 - **Series discontinuadas al final y series clave primero.** La búsqueda de la API suele rankear primero series discontinuadas, y para consultas como "ipc nacional nivel general" no devuelve la serie del INDEC. `buscar_series` pone primero 13 indicadores clave con ids verificados (`src/seriesClave.ts`) y deja las discontinuadas al final; una prueba controla que esos ids sigan vigentes.
 - **Filtros sin tildes ni mayúsculas.** "Córdoba", "CORDOBA" y "cordoba" coinciden.

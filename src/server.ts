@@ -11,7 +11,7 @@ import { panoramaGuardado } from "./espejo.js";
 import { catalogoIndec, consultarIndec, describirIndec, CITA_INDEC } from "./indec.js";
 
 /** Versión del conector: se informa al cliente y separa el caché entre publicaciones. */
-const VERSION = "0.5.0";
+const VERSION = "0.6.0";
 
 const CKAN = "https://datos.gob.ar/api/3/action";
 const SERIES = "https://apis.datos.gob.ar/series/api";
@@ -220,9 +220,14 @@ server.registerTool(
     const destacados = sectores.flatMap((s) =>
       s.datasets.map((d) => ({ id: d.id, sector: s.nombre, para_que: d.para_que, ficha_dataset: `${PORTAL}/${d.id}` })),
     );
+    const provinciales = sectores.flatMap((s) => (s.provinciales ?? []).map((p) => ({ sector: s.nombre, ...p })));
     return {
       ...(destacados.length && {
         destacados_del_sector: destacados,
+        ...(provinciales.length && {
+          fuentes_provinciales: provinciales,
+          nota_fuentes_provinciales: "Datos oficiales de portales provinciales, fuera de datos.gob.ar: leer el archivo con leer_recurso (url = descarga) y citar al organismo provincial.",
+        }),
         sugerencia: `Para un resumen con cifras: panorama_sector con sector ${sectores.map((s) => `'${s.id}'`).join(" o ")}.`,
       }),
       total: r.result.count,
@@ -381,7 +386,7 @@ server.registerTool(
       "No lee XLS antiguos, PDF ni JSON.",
     inputSchema: z.object({
           recurso_id: z.string().optional().describe("id del recurso (de ver_dataset). Preferido."),
-          url: z.string().optional().describe("URL directa del archivo (solo dominios *.gob.ar)"),
+          url: z.string().optional().describe("URL directa del archivo (solo dominios del Estado: *.gob.ar o *.gov.ar, como los portales de Neuquén, Mendoza o Río Negro)"),
           filas: z.number().int().min(1).max(200).default(15),
           columnas: z.array(z.string()).optional().describe("Columnas a devolver; por defecto todas"),
           filtros: z.array(filtroSchema).optional().describe("Se combinan con AND"),

@@ -63,6 +63,8 @@ interface Sector {
   /** Palabras que, en una búsqueda, indican esta industria (se comparan sin tildes ni mayúsculas). */
   palabras: RegExp;
   datasets: { id: string; para_que: string }[];
+  /** Datos oficiales de portales provinciales (fuera de datos.gob.ar), con el archivo para leer_recurso. */
+  provinciales?: { provincia: string; titulo: string; para_que: string; ficha: string; descarga: string; organismo: string }[];
 }
 
 export const SECTORES: Sector[] = [
@@ -77,6 +79,17 @@ export const SECTORES: Sector[] = [
       { id: "inversiones-en-mercado-de-hidrocarburos-upstream", para_que: "Inversiones realizadas y previstas por empresa y área" },
       { id: "reservas-de-petroleo-y-gas", para_que: "Reservas comprobadas por cuenca, provincia y empresa" },
       { id: "regalias-de-petroleo-crudo-gas-natural-glp-gasolina-y-de-condensado", para_que: "Regalías pagadas por provincia y empresa" },
+    ],
+    provinciales: [
+      {
+        provincia: "Neuquén",
+        titulo: "Áreas hidrocarburíferas",
+        para_que: "Las áreas de Neuquén (incluida Vaca Muerta) con titular, operador, participación de cada socio, tipo de concesión y fechas del contrato",
+        organismo: "Gobierno de la Provincia del Neuquén, portal de datos abiertos",
+        ficha: "https://portaldatosabiertos.neuquen.gov.ar/dataset/hidrocarburos",
+        descarga:
+          "https://portaldatosabiertos.neuquen.gov.ar/dataset/d726d6de-bf79-4302-bc5e-1f2b975fc9a3/resource/82e85c53-dc9e-4f7f-a68b-0a36c115f341/download/areas.csv",
+      },
     ],
   },
   {
@@ -100,6 +113,18 @@ export const SECTORES: Sector[] = [
       { id: "indice-de-produccion-minero-ipim", para_que: "Índice de producción minera y producción de carbonato de litio" },
       { id: "empleos-generados-en-proyectos-de-litio-siacam", para_que: "Empleo en proyectos de litio por provincia" },
       { id: "proyectos-mineros-ubicacion-aproximada", para_que: "Ubicación aproximada de proyectos mineros" },
+    ],
+    provinciales: [
+      {
+        provincia: "San Juan",
+        titulo: "Padrón de minas (Catastro Minero Digital)",
+        para_que:
+          "Las minas registradas en San Juan con titular, minerales, departamento, tipo de yacimiento y superficie; fecha_baja vacía = vigente. Algunos titulares son personas: al responder, nombrar solo empresas",
+        organismo: "Ministerio de Minería de la Provincia de San Juan, Catastro Minero Digital",
+        ficha: "https://mineria.sanjuan.gob.ar/",
+        descarga:
+          "https://catastrominero.sanjuan.gob.ar/geoserver/wfs?service=WFS&version=2.0.0&request=GetFeature&typeNames=mineria:vw_minas_padron&outputFormat=csv&propertyName=denominacion,titular,minerales,departamento,tipoYacimiento,sup_reg_ha,fecha_baja",
+      },
     ],
   },
   {
