@@ -49,6 +49,7 @@ const F = {
   inversionesPrevistas: { organismo: "Secretaría de Energía", dataset: "inversiones-en-mercado-de-hidrocarburos-upstream", url: `${ENERGIA}/ac74f447-29d9-42a1-a763-f0f3b0912e9c/resource/0da4677a-07bd-4f6b-9118-639ae4925e7d/download/resolucion_2057_inversiones_previstas_ano_actual.csv` },
   fracturas: { organismo: "Secretaría de Energía", dataset: "datos-de-fractura-de-pozos-adjunto-iv", url: `${ENERGIA}/77b0fc80-5850-4b00-bf5b-2fc2bf32c950/resource/499aab37-216e-45b6-9a10-37f765f6bda1/download/datos_de_fractura_de_pozos_de_hidrocarburos_adjunto_iv_actualizacion_diaria_208.csv` },
   movilPenetracion: { organismo: "ENACOM", dataset: "comunicaciones-moviles", url: `${ENACOM}/comunicaciones_moviles_penetracion.csv` },
+  proveedores: { organismo: "Secretaría de Industria y Comercio", dataset: "registro-nacional-de-desarrollo-de-proveedores-redepro", url: "https://datos.produccion.gob.ar/dataset/fbc475c7-d4ff-431a-8809-5ff5d6b62130/resource/d7ccc2ae-30da-44e4-9ef6-93a3cde45587/download/proveedores-nacionales-sectores-estrategicos.xlsx" },
 } satisfies Record<string, Fuente>;
 
 /** Todas las fuentes de los panoramas: la prueba diaria verifica que cada una se pueda leer en producción. */
@@ -301,6 +302,65 @@ const RUBROS: { rubro: string; clae2: number[] }[] = [
 
 /** Quién le da servicios a la industria en cada zona y cuántas empresas de otros rubros hay: lo que necesita saber quien
  *  quiere ofrecerle un servicio. Sale de los establecimientos con empleo registrado (CEP XXI, datos de AFIP). */
+/** Código de provincia del INDEC: el registro de proveedores trae los nombres con acentos rotos, el código no. */
+const PROVINCIA_INDEC: Record<number, string> = {
+  2: "CABA", 6: "Buenos Aires", 10: "Catamarca", 14: "Córdoba", 18: "Corrientes", 22: "Chaco", 26: "Chubut", 30: "Entre Ríos", 34: "Formosa",
+  38: "Jujuy", 42: "La Pampa", 46: "La Rioja", 50: "Mendoza", 54: "Misiones", 58: "Neuquén", 62: "Río Negro", 66: "Salta", 70: "San Juan",
+  74: "San Luis", 78: "Santa Cruz", 82: "Santa Fe", 86: "Santiago del Estero", 90: "Tucumán", 94: "Tierra del Fuego",
+};
+/** Palabras con acento que el archivo del REDEPRO trae rotas (un carácter de reemplazo en lugar de la vocal). */
+const ACENTOS: Record<string, string> = {
+  "petr?leo": "petróleo", "miner?a": "minería", "construcci?n": "construcción", "tecnolog?as": "tecnologías", "informaci?n": "información",
+  "aeron?utica": "aeronáutica", "alimentaci?n": "alimentación", "electr?nica": "electrónica", "farmac?utica": "farmacéutica", "gr?fica": "gráfica",
+  "metal?rgica": "metalúrgica", "petroqu?mica": "petroquímica", "pl?stica": "plástica", "qu?mica": "química", "rob?tica": "robótica",
+  "sider?rgica": "siderúrgica", "energias": "energías",
+};
+const conAcentos = (t: string) =>
+  t.replace(/\s+/g, " ").trim().replace(/[\p{L}\uFFFD]+/gu, (w) => {
+    const bien = ACENTOS[w.toLowerCase().replace(/\uFFFD/g, "?")];
+    return bien ? (w[0] === w[0].toUpperCase() ? bien[0].toUpperCase() + bien.slice(1) : bien) : w;
+  });
+
+/** Proveedores con nombre del REDEPRO que abastecen al sector. Es el único listado abierto de pymes proveedoras con razón social,
+ *  pero el archivo no se actualiza desde 2021. El CUIT se da solo de empresas (30-, 33-, 34-): el de una persona es un dato personal. */
+function proveedoresRegistrados(sector: string): Calculo {
+  return async (leer, provincia) => {
+    const l = await leer(F.proveedores.url);
+    const empresas = l.filas
+      .map((x) => ({
+        empresa: String(x.razon_social ?? "").replace(/\s+/g, " ").trim(),
+        cuit: String(x.cuit ?? "").replace(/\D/g, ""),
+        provincia: PROVINCIA_INDEC[num(x.provincia_id)] ?? "",
+        localidad: String(x.localidad_nombre ?? "").replace(/\s+/g, " ").trim(),
+        sectores: [x.sector_abastecido_1, x.sector_abastecido_2, x.sector_abastecido_3].map((t) => conAcentos(String(t ?? ""))).filter(Boolean),
+      }))
+      .filter((e) => e.empresa && e.sectores.some((t) => fold(t) === fold(sector)))
+      .map(({ cuit, ...e }) => ({ ...e, ...(/^3[034]\d{9}$/.test(cuit) && { cuit }), otros_sectores: e.sectores.filter((t) => fold(t) !== fold(sector)) }))
+      .map(({ sectores: _s, ...e }) => e)
+      .sort((a, b) => a.empresa.localeCompare(b.empresa, "es"));
+    if (!empresas.length) throw new Error(`el registro no trae proveedores de ${sector}`);
+    const nota =
+      "Registro Nacional de Desarrollo de Proveedores (REDEPRO): empresas anotadas en el programa de desarrollo de proveedores que declararon abastecer al sector. No es el total de proveedores. Es el último año publicado: el archivo se modificó por última vez en abril de 2021. Sin CUIT de personas humanas.";
+    if (provincia) {
+      const suyas = empresas.filter((e) => mismaProvincia(e.provincia, provincia)).map(({ provincia: _p, ...e }) => e);
+      // Cero es un dato: en esa provincia no se anotó ningún proveedor del sector.
+      return { indicador: `Proveedores registrados de ${sector.toLowerCase()}`, valor: suyas.length, unidad: "empresas", periodo: "2021", detalle: [{ empresas: suyas }], nota, fuente: fuente(F.proveedores, l) };
+    }
+    const porProvincia = Object.entries(empresas.reduce<Record<string, number>>((acc, e) => ((acc[e.provincia || "Sin dato"] = (acc[e.provincia || "Sin dato"] ?? 0) + 1), acc), {}))
+      .sort((a, b) => b[1] - a[1])
+      .map(([provincia, n]) => ({ provincia, empresas: n }));
+    return {
+      indicador: `Proveedores registrados de ${sector.toLowerCase()} (todo el país)`,
+      valor: empresas.length,
+      unidad: "empresas",
+      periodo: "2021",
+      detalle: [{ por_provincia: porProvincia }, { empresas }],
+      nota,
+      fuente: fuente(F.proveedores, l),
+    };
+  };
+}
+
 function serviciosEnLaZona(clientes: { apoyo: number; extraccion: number[]; nombreApoyo: string; nombreExtraccion: string }): Calculo {
   return async (leer, provincia) => {
     const f = F.establecimientos;
@@ -465,6 +525,7 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
         indicador: "Servicios a la industria en la zona",
         calcular: serviciosEnLaZona({ apoyo: 91000, extraccion: [6], nombreApoyo: "Servicios de apoyo al petróleo y el gas", nombreExtraccion: "Operadoras petroleras" }),
       },
+      { indicador: "Proveedores registrados", calcular: proveedoresRegistrados("Petróleo y Gas") },
       {
         indicador: "Inversión prevista",
         async calcular(leer, provincia) {
@@ -651,6 +712,7 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
         indicador: "Servicios a la industria en la zona",
         calcular: serviciosEnLaZona({ apoyo: 99000, extraccion: [7, 8], nombreApoyo: "Servicios de apoyo a la minería", nombreExtraccion: "Mineras y canteras" }),
       },
+      { indicador: "Proveedores registrados", calcular: proveedoresRegistrados("Minería") },
       {
         indicador: "Cartera de proyectos",
         async calcular(leer, provincia) {
