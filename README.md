@@ -3,6 +3,7 @@
 [![Pruebas](https://github.com/FlorenciaAcu/datosgobar-mcp/actions/workflows/pruebas.yml/badge.svg)](https://github.com/FlorenciaAcu/datosgobar-mcp/actions/workflows/pruebas.yml)
 [![Prueba diaria](https://github.com/FlorenciaAcu/datosgobar-mcp/actions/workflows/prueba-diaria.yml/badge.svg)](https://github.com/FlorenciaAcu/datosgobar-mcp/actions/workflows/prueba-diaria.yml)
 [![Licencia MIT](https://img.shields.io/badge/licencia-MIT-blue.svg)](LICENSE)
+[![datosgobar-mcp en Glama](https://glama.ai/mcp/servers/FlorenciaAcu/datosgobar-mcp/badges/score.svg)](https://glama.ai/mcp/servers/FlorenciaAcu/datosgobar-mcp)
 
 Servidor MCP para consultar el portal de datos abiertos del Estado argentino, [datos.gob.ar](https://datos.gob.ar), y sus APIs de Series de Tiempo y Georef desde Claude, ChatGPT o cualquier cliente MCP. Cada respuesta trae la fuente y la fecha del dato.
 
@@ -150,6 +151,10 @@ Cuando un archivo no se puede leer desde la nube ni tiene copia, `leer_recurso` 
 - Los datos de empleo y salarios cubren el empleo registrado: no incluyen el empleo no registrado.
 - Algunas fichas de series no se encuentran por título en el catálogo: en ese caso la respuesta trae solo el link de descarga.
 - Ya existe [`argentina-mcp`](https://github.com/NicolasIppoliti/argentina-mcp), que cubre Georef y el catálogo. Este conector se diferencia por los panoramas de industrias estratégicas (`panorama_sector`), la lectura y el filtrado de archivos (CSV, XLSX y ZIP) y las series de tiempo.
+
+## Ficha en Glama
+
+El conector tiene [su ficha en Glama](https://glama.ai/mcp/servers/FlorenciaAcu/datosgobar-mcp). Ahí se pueden ver las herramientas y su puntaje de calidad, y probarlo en línea con [MCP Inspector](https://glama.ai/mcp/inspector) antes de instalarlo. También está en el [registro oficial de MCP](https://registry.modelcontextprotocol.io) como `io.github.FlorenciaAcu/datosgobar-mcp`.
 
 ## Licencia
 
