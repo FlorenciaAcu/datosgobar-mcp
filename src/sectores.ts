@@ -43,6 +43,8 @@ const F = {
   internetTecnologia: { organismo: "ENACOM", dataset: "internet-fija", url: `${ENACOM}/internet_accesos_tecnologias.csv` },
   internetTecnologiaProv: { organismo: "ENACOM", dataset: "internet-fija", url: `${ENACOM}/internet_accesos_tecnologias_provincias.csv` },
   movilAccesos: { organismo: "ENACOM", dataset: "comunicaciones-moviles", url: `${ENACOM}/comunicaciones_moviles_accesos.csv` },
+  inversionesPrevistas: { organismo: "Secretaría de Energía", dataset: "inversiones-en-mercado-de-hidrocarburos-upstream", url: `${ENERGIA}/ac74f447-29d9-42a1-a763-f0f3b0912e9c/resource/0da4677a-07bd-4f6b-9118-639ae4925e7d/download/resolucion_2057_inversiones_previstas_ano_actual.csv` },
+  fracturas: { organismo: "Secretaría de Energía", dataset: "datos-de-fractura-de-pozos-adjunto-iv", url: `${ENERGIA}/77b0fc80-5850-4b00-bf5b-2fc2bf32c950/resource/499aab37-216e-45b6-9a10-37f765f6bda1/download/datos_de_fractura_de_pozos_de_hidrocarburos_adjunto_iv_actualizacion_diaria_208.csv` },
   movilPenetracion: { organismo: "ENACOM", dataset: "comunicaciones-moviles", url: `${ENACOM}/comunicaciones_moviles_penetracion.csv` },
 } satisfies Record<string, Fuente>;
 
@@ -383,6 +385,133 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
           const cambios = indicadorCambios(k, "la producción de petróleo por provincia", "m³ por día", F.petroleoProvincia, l, "Diferencia de producción diaria promedio entre los dos meses.");
           if (cambios) res.push(cambios);
           return res;
+        },
+      },
+      {
+        indicador: "Inversión prevista",
+        async calcular(leer, provincia) {
+          const f = F.inversionesPrevistas;
+          const l = await leer(f.url);
+          const col = (x: Record<string, string>, nombre: string) => x[Object.keys(x).find((k) => fold(k) === fold(nombre)) ?? nombre];
+          const anio = (x: Record<string, string>) => String(col(x, "Año de presentación de la DDJJ") ?? "").trim();
+          const ultimo = l.filas.map(anio).filter((a) => /^\d{4}$/.test(a)).sort().at(-1);
+          if (!ultimo) throw new Error("el archivo no trae años legibles");
+          let filas = l.filas.filter((x) => anio(x) === ultimo);
+          // "Estado Nacional" es el mar argentino (costa afuera), que no pertenece a ninguna provincia.
+          if (provincia) filas = filas.filter((x) => mismaProvincia(col(x, "Provincia"), provincia));
+          if (!filas.length) throw new Error(`no hay inversiones previstas en ${provincia} para ${ultimo}`);
+          const monto = (x: Record<string, string>) =>
+            ["Millones u$s Exploracion", "Millones u$s Explotacion", "Millones u$s Exp. Complementaria"].reduce((s, k) => s + (num(col(x, k)) || 0), 0);
+          const cant = (x: Record<string, string>) => ["Cant. Exploracion", "Cant. Explotacion", "Cant. Exploracion Complementaria"].reduce((s, k) => s + (num(col(x, k)) || 0), 0);
+          const concepto = (x: Record<string, string>) => fold(col(x, "Descripción del plan de acción (Conceptos)") ?? "");
+          const total = filas.reduce((s, x) => s + monto(x), 0);
+          const sumar = (clave: (x: Record<string, string>) => string) => {
+            const m = new Map<string, number>();
+            for (const x of filas) m.set(clave(x), (m.get(clave(x)) ?? 0) + monto(x));
+            return [...m].filter(([k, v]) => v > 0 && !/^no aplica$/i.test(k ?? "")).sort((a, b) => b[1] - a[1]);
+          };
+          const fila = (campo: string) => ([nombre, v]: [string, number]) => ({ [campo]: nombre, valor: r(v, 1), participacion_pct: r((v / total) * 100, 1) });
+          // Rubros para quien provee bienes y servicios: agrupan los conceptos de la declaración jurada.
+          const rubro = (x: Record<string, string>) => {
+            const c = concepto(x);
+            if (/^perforacion/.test(c)) return "Perforación de pozos";
+            if (/^(reparacion de pozos|conversion de pozos|abandono de pozos)/.test(c)) return "Reparación, conversión y abandono de pozos";
+            if (/ducto|redes de captacion/.test(c)) return "Ductos y redes de captación";
+            if (/planta|bateria|instalacion|equipo|motor|compresor/.test(c)) return "Plantas, instalaciones y equipos";
+            if (/sismic|geolog|geofis/.test(c)) return "Estudios sísmicos y geológicos";
+            if (/medio ambiente/.test(c)) return "Medio ambiente";
+            if (/edificio|obras civiles|camino/.test(c)) return "Obras civiles y caminos";
+            return "Otras inversiones";
+          };
+          const tipo = sumar((x) => (/no convencional/i.test(col(x, "Tipo de explotación") ?? "") ? "No convencional" : "Convencional"));
+          const noConv = tipo.find(([t]) => t === "No convencional")?.[1] ?? 0;
+          const pozos = filas.filter((x) => /^perforacion pozos/.test(concepto(x))).reduce((s, x) => s + cant(x), 0);
+          const provinciaDe = (x: Record<string, string>) => (/estado nacional/i.test(col(x, "Provincia") ?? "") ? "Costa afuera (jurisdicción nacional)" : col(x, "Provincia"));
+          return {
+            indicador: `Inversión prevista para ${ultimo}${provincia ? "" : " (todo el país)"}`,
+            valor: r(total, 0),
+            unidad: "millones de dólares",
+            periodo: ultimo,
+            detalle: [
+              { por_empresa: sumar((x) => col(x, "Empresa informante")).slice(0, 8).map(fila("empresa")) },
+              ...(provincia ? [] : [{ por_provincia: sumar(provinciaDe).slice(0, 10).map(fila("provincia")) }]),
+              { por_rubro: sumar(rubro).map(fila("rubro")) },
+              { no_convencional_pct: r((noConv / total) * 100, 1), pozos_a_perforar: r(pozos, 0), empresas: new Set(filas.map((x) => col(x, "Empresa informante"))).size },
+            ],
+            nota: "Lo que cada empresa declaró que va a invertir en el año (Resolución 2057): es un plan, no una inversión realizada. Una misma compañía puede declarar con más de una razón social.",
+            fuente: fuente(f, l),
+          };
+        },
+      },
+      {
+        indicador: "Fracturas de pozos",
+        async calcular(leer, provincia) {
+          if (provincia) throw new Error("el archivo informa por cuenca y yacimiento, no por provincia");
+          const f = F.fracturas;
+          const l = await leer(f.url);
+          // El año es el de fin de la fractura: la fecha de inicio a veces viene con día y mes invertidos.
+          const anio = (x: Record<string, string>) => String(x.fecha_fin_fractura ?? "").slice(0, 4);
+          const filas = l.filas.filter((x) => /^\d{4}$/.test(anio(x)));
+          const anios = [...new Set(filas.map(anio))].sort();
+          // El año en curso llega incompleto y con atraso: la comparación es entre los dos últimos años cerrados.
+          const enCurso = anios.at(-1)!;
+          const cerrado = anios.at(-2);
+          if (!cerrado) throw new Error("el archivo no trae dos años de datos");
+          const etapas = (x: Record<string, string>) => num(x.cantidad_fracturas) || 0;
+          const porAnio = new Map<string, { pozos: number; etapas: number }>();
+          for (const x of filas) {
+            const a = porAnio.get(anio(x)) ?? { pozos: 0, etapas: 0 };
+            a.pozos++;
+            a.etapas += etapas(x);
+            porAnio.set(anio(x), a);
+          }
+          const del = filas.filter((x) => anio(x) === cerrado);
+          const vu = porAnio.get(cerrado)!.etapas;
+          const previo = String(Number(cerrado) - 1);
+          const vp = porAnio.get(previo)?.etapas;
+          const sumar = (clave: (x: Record<string, string>) => string, valor: (x: Record<string, string>) => number) => {
+            const m = new Map<string, number>();
+            for (const x of del) m.set(clave(x), (m.get(clave(x)) ?? 0) + valor(x));
+            return [...m].filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+          };
+          const pozosDe = (campo: string, nombre: string) => del.filter((x) => x[campo] === nombre).length;
+          const arenaNac = del.reduce((s, x) => s + (num(x.arena_bombeada_nacional_tn) || 0), 0);
+          const arenaImp = del.reduce((s, x) => s + (num(x.arena_bombeada_importada_tn) || 0), 0);
+          const agua = del.reduce((s, x) => s + (num(x.agua_inyectada_m3) || 0), 0);
+          const largo = filas.reduce((m, x) => ((num(x.longitud_rama_horizontal_m) || 0) > (num(m?.longitud_rama_horizontal_m) || 0) ? x : m), filas[0]);
+          const hace10 = porAnio.get(String(Number(cerrado) - 10));
+          return {
+            indicador: `Etapas de fractura en ${cerrado} (todo el país)`,
+            valor: vu,
+            unidad: "etapas de fractura",
+            periodo: cerrado,
+            comparacion: vp === undefined ? undefined : { periodo: previo, valor: vp, variacion_pct: pct(vu, vp) },
+            serie: anios.slice(-10).map((a) => ({ periodo: a, valor: porAnio.get(a)!.etapas })),
+            detalle: [
+              { por_empresa: sumar((x) => x.empresa_informante, etapas).slice(0, 8).map(([empresa, v]) => ({ empresa, valor: v, participacion_pct: r((v / vu) * 100, 1), pozos: pozosDe("empresa_informante", empresa) })) },
+              { por_cuenca: sumar((x) => x.cuenca, etapas).map(([cuenca, v]) => ({ cuenca, valor: v, participacion_pct: r((v / vu) * 100, 1), pozos: pozosDe("cuenca", cuenca) })) },
+              {
+                pozos: del.length,
+                etapas_por_pozo: r(vu / del.length, 1),
+                ...(hace10 && { etapas_por_pozo_diez_anios_antes: r(hace10.etapas / hace10.pozos, 1), anio_diez_anios_antes: String(Number(cerrado) - 10) }),
+                arena_t: r(arenaNac + arenaImp, 0),
+                arena_nacional_pct: r((arenaNac / (arenaNac + arenaImp)) * 100, 1),
+                agua_m3: r(agua, 0),
+              },
+              {
+                rama_mas_larga: {
+                  metros: r(num(largo.longitud_rama_horizontal_m), 0),
+                  empresa: largo.empresa_informante,
+                  yacimiento: largo.yacimiento,
+                  formacion: largo.formacion_productiva,
+                  anio: anio(largo),
+                },
+              },
+              { en_curso: { anio: enCurso, ...porAnio.get(enCurso)!, hasta: filas.map((x) => String(x.fecha_fin_fractura).slice(0, 10)).sort().at(-1) } },
+            ],
+            nota: `Datos preliminares de la Secretaría de Energía. ${enCurso} llega incompleto y con atraso, por eso la comparación es entre ${previo} y ${cerrado}. El archivo informa por cuenca, no por provincia.`,
+            fuente: fuente(f, l),
+          };
         },
       },
     ],

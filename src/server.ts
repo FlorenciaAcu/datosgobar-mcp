@@ -10,7 +10,7 @@ import { claveProvincia, panorama, SECTOR_IDS, sectoresDeConsulta, type Panorama
 import { panoramaGuardado } from "./espejo.js";
 
 /** Versión del conector: se informa al cliente y separa el caché entre publicaciones. */
-const VERSION = "0.4.4";
+const VERSION = "0.4.5";
 
 const CKAN = "https://datos.gob.ar/api/3/action";
 const SERIES = "https://apis.datos.gob.ar/series/api";

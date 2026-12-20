@@ -64,7 +64,9 @@ for (const sector of SECTOR_IDS) {
   for (const [prov, valor] of casos) {
     const key = `${PREFIJO_PANORAMA}${sector}|${prov}`;
     const json = JSON.stringify(valor);
-    const sha = createHash("sha256").update(VERSION + json).digest("hex");
+    // Solo el contenido decide si se sube: una versión nueva que calcula lo mismo no reescribe nada (el plan gratuito de KV
+    // permite 1000 escrituras por día). La versión queda en la marca CLAVE_PANORAMAS, que se escribe en cada corrida.
+    const sha = createHash("sha256").update(json).digest("hex");
     if (estado[key] !== sha) subir.push({ key, value: json, sha });
   }
 }
