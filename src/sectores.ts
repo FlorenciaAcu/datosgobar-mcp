@@ -44,6 +44,7 @@ const F = {
   internetTecnologiaProv: { organismo: "ENACOM", dataset: "internet-fija", url: `${ENACOM}/internet_accesos_tecnologias_provincias.csv` },
   movilAccesos: { organismo: "ENACOM", dataset: "comunicaciones-moviles", url: `${ENACOM}/comunicaciones_moviles_accesos.csv` },
   establecimientos: { organismo: "Secretaría de Industria y Comercio (CEP XXI)", dataset: "distribucion-geografica-de-los-establecimientos-productivos", url: "https://cdn.produccion.gob.ar/cdn-cep/establecimientos-productivos/Datos_por_departamento_y_actividad.csv" },
+  carteraNoMetaliferos: { organismo: "Secretaría de Minería", dataset: "cartera-de-proyectos-mineros-en-argentina-del-siacam", url: `${MECON}/Cartera-de-Proyectos-Mineros-No-Metaliferos-y-Roca-de-Aplicacion-del-SIACAM.xlsx` },
   comprasMineras: { organismo: "Secretaría de Minería", dataset: "compras-realizadas-por-empresas-mineras-siacam", url: `${MECON}/Proveedores/Compras-por-rama-vendedora-agrupada.csv` },
   inversionesPrevistas: { organismo: "Secretaría de Energía", dataset: "inversiones-en-mercado-de-hidrocarburos-upstream", url: `${ENERGIA}/ac74f447-29d9-42a1-a763-f0f3b0912e9c/resource/0da4677a-07bd-4f6b-9118-639ae4925e7d/download/resolucion_2057_inversiones_previstas_ano_actual.csv` },
   fracturas: { organismo: "Secretaría de Energía", dataset: "datos-de-fractura-de-pozos-adjunto-iv", url: `${ENERGIA}/77b0fc80-5850-4b00-bf5b-2fc2bf32c950/resource/499aab37-216e-45b6-9a10-37f765f6bda1/download/datos_de_fractura_de_pozos_de_hidrocarburos_adjunto_iv_actualizacion_diaria_208.csv` },
@@ -511,7 +512,19 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
             unidad: "millones de dólares",
             periodo: ultimo,
             detalle: [
-              { por_empresa: sumar((x) => col(x, "Empresa informante")).slice(0, 8).map(fila("empresa")) },
+              // Todas las empresas, no solo las primeras: es la lista de a quién venderle en la zona.
+              {
+                por_empresa: sumar((x) => col(x, "Empresa informante")).map(([empresa, v]) => {
+                  const suyas = filas.filter((x) => col(x, "Empresa informante") === empresa);
+                  const sistemas = suyas.filter((x) => rubro(x) === "Telecomunicaciones, sistemas y automatización").reduce((s, x) => s + monto(x), 0);
+                  return {
+                    ...fila("empresa")([empresa, v]),
+                    pozos: r(suyas.filter((x) => /^perforacion pozos/.test(concepto(x))).reduce((s, x) => s + cant(x), 0), 0),
+                    areas: [...new Set(suyas.map((x) => String(col(x, "Área/Permiso/Concesión") ?? "").trim()).filter(Boolean))].sort(),
+                    sistemas: r(sistemas, 1),
+                  };
+                }),
+              },
               ...(provincia ? [] : [{ por_provincia: sumar(provinciaDe).slice(0, 10).map(fila("provincia")) }]),
               { por_rubro: sumar(rubro).map(fila("rubro")) },
               { no_convencional_pct: r((noConv / total) * 100, 1), pozos_a_perforar: r(pozos, 0), empresas: new Set(filas.map((x) => col(x, "Empresa informante"))).size },
@@ -639,6 +652,86 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
         calcular: serviciosEnLaZona({ apoyo: 99000, extraccion: [7, 8], nombreApoyo: "Servicios de apoyo a la minería", nombreExtraccion: "Mineras y canteras" }),
       },
       {
+        indicador: "Cartera de proyectos",
+        async calcular(leer, provincia) {
+          const [lm, ln] = await Promise.all([leer(F.proyectosMineros.url), leer(F.carteraNoMetaliferos.url)]);
+          const limpio = (t: unknown) => String(t ?? "").replace(/\s+/g, " ").trim();
+          // El archivo escribe el mismo estado con y sin mayúsculas ("Evaluación Económica Preliminar").
+          const estado = (t: unknown) => limpio(t).toLowerCase().replace(/^./, (c) => c.toUpperCase());
+          const proyectos = [
+            ...lm.filas.map((x) => ({ x, tipo: "Metalíferos y litio", empresa: [x["CONTROLANTE (1°)"], x["CONTROLANTE (2°)"], x["CONTROLANTE (3°)"]].map(limpio).filter((c) => c && c !== "-").join(", ") })),
+            ...ln.filas.map((x) => ({ x, tipo: "No metalíferos y rocas de aplicación", empresa: limpio(x.OPERADOR).replace(/^-$/, "") })),
+          ]
+            .filter(({ x }) => limpio(x.NOMBRE))
+            .map(({ x, tipo, empresa }) => ({
+              proyecto: limpio(x.NOMBRE),
+              empresa,
+              mineral: limpio(x["MINERAL PRINCIPAL"]),
+              estado: estado(x.ESTADO),
+              provincia: limpio(x.PROVINCIA),
+              tipo,
+            }));
+          if (!proyectos.length) throw new Error("los archivos no traen proyectos");
+          // Un proyecto puede estar en dos provincias ("Catamarca - Salta").
+          const esDe = (p: { provincia: string }, prov: string) => p.provincia.split(/\s+-\s+/).some((x) => mismaProvincia(x, prov));
+          // Primero los que ya producen o construyen: son los que más compran.
+          const ORDEN = ["producción", "construcción", "factibilidad", "prefactibilidad", "evaluación económica preliminar", "reingeniería", "exploración avanzada", "exploración inicial", "prospección", "mantenimiento", "cese de operaciones"];
+          const orden = (e: string) => (ORDEN.indexOf(e.toLowerCase()) + 1 || 99);
+          const porEtapa = (a: { estado: string; proyecto: string }, b: { estado: string; proyecto: string }) => orden(a.estado) - orden(b.estado) || a.proyecto.localeCompare(b.proyecto, "es");
+          const activo = (p: { estado: string }) => orden(p.estado) <= 2;
+          const contar = (lista: typeof proyectos, campo: "estado" | "mineral") =>
+            Object.entries(lista.reduce<Record<string, number>>((acc, p) => ((acc[p[campo] || "Sin dato"] = (acc[p[campo] || "Sin dato"] ?? 0) + 1), acc), {}))
+              .sort((a, b) => b[1] - a[1])
+              .map(([k, n]) => ({ [campo]: k, proyectos: n }));
+          const resumen = (lista: typeof proyectos) => {
+            const metal = lista.filter((p) => p.tipo === "Metalíferos y litio");
+            return metal.length ? [{ metaliferos_por_etapa: contar(metal, "estado") }, { metaliferos_por_mineral: contar(metal, "mineral").slice(0, 8) }] : [];
+          };
+          const nota =
+            "Cartera de proyectos del SIACAM: metalíferos y litio por empresa controlante; no metalíferos y rocas de aplicación (canteras) por operador. El archivo no informa fecha de corte; según el catálogo, se modificó por última vez en diciembre de 2022.";
+          if (provincia) {
+            const suyos = proyectos.filter((p) => esDe(p, provincia)).sort(porEtapa);
+            if (!suyos.length) throw new Error(`la cartera del SIACAM no tiene proyectos en ${provincia}`);
+            return {
+              indicador: "Proyectos mineros de la cartera del SIACAM",
+              valor: suyos.length,
+              unidad: "proyectos",
+              detalle: [
+                { proyectos: suyos.slice(0, 80).map(({ provincia: _p, ...p }) => p) },
+                { en_produccion_o_construccion: suyos.filter(activo).length, metaliferos: suyos.filter((p) => p.tipo === "Metalíferos y litio").length, mostrados: Math.min(80, suyos.length) },
+                ...resumen(suyos),
+              ],
+              nota,
+              fuente: fuente(F.proyectosMineros, lm),
+            };
+          }
+          const provincias = new Map<string, { proyectos: number; metaliferos: number; en_produccion_o_construccion: number }>();
+          for (const p of proyectos)
+            for (const prov of p.provincia.split(/\s+-\s+/)) {
+              const nombre = PROVINCIAS.find((x) => mismaProvincia(x, prov)) ?? prov;
+              const c = provincias.get(nombre) ?? { proyectos: 0, metaliferos: 0, en_produccion_o_construccion: 0 };
+              c.proyectos++;
+              if (p.tipo === "Metalíferos y litio") c.metaliferos++;
+              if (activo(p)) c.en_produccion_o_construccion++;
+              provincias.set(nombre, c);
+            }
+          return {
+            indicador: "Proyectos mineros de la cartera del SIACAM (todo el país)",
+            valor: proyectos.length,
+            unidad: "proyectos",
+            detalle: [
+              { por_provincia: [...provincias].map(([provincia, c]) => ({ provincia, ...c })).sort((a, b) => b.metaliferos - a.metaliferos || b.proyectos - a.proyectos) },
+              // Del país se listan solo los metalíferos y de litio que producen o construyen; por provincia, todos.
+              { proyectos: proyectos.filter((p) => p.tipo === "Metalíferos y litio" && activo(p)).sort(porEtapa) },
+              { en_produccion_o_construccion: proyectos.filter(activo).length, metaliferos: proyectos.filter((p) => p.tipo === "Metalíferos y litio").length },
+              ...resumen(proyectos),
+            ],
+            nota,
+            fuente: fuente(F.proyectosMineros, lm),
+          };
+        },
+      },
+      {
         indicador: "A quién le compran las mineras",
         async calcular(leer, provincia) {
           if (provincia) throw new Error("el archivo es solo del total del país");
@@ -760,32 +853,6 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
               fuente: fuente(F.produccionLitio, lp),
             },
           ];
-        },
-      },
-      {
-        indicador: "Cartera de proyectos",
-        async calcular(leer, provincia) {
-          const l = await leer(F.proyectosMineros.url);
-          const filas = l.filas.filter((x) => x.NOMBRE?.trim() && (!provincia || mismaProvincia(x.PROVINCIA, provincia)));
-          if (!filas.length) throw new Error(`no hay proyectos metalíferos ni de litio informados en ${provincia}`);
-          const contar = (col: string) =>
-            Object.entries(filas.reduce<Record<string, number>>((acc, x) => ((acc[x[col] || "Sin dato"] = (acc[x[col] || "Sin dato"] ?? 0) + 1), acc), {}))
-              .sort((a, b) => b[1] - a[1])
-              .map(([k, n]) => ({ [col.toLowerCase()]: k, proyectos: n }));
-          const enMarcha = filas.filter((x) => /produccion|construccion/i.test(fold(x.ESTADO)));
-          return {
-            indicador: "Proyectos mineros metalíferos y de litio",
-            valor: filas.length,
-            unidad: "proyectos",
-            detalle: [
-              { por_etapa: contar("ESTADO") },
-              { por_mineral: contar("MINERAL PRINCIPAL").slice(0, 8) },
-              ...(provincia ? [] : [{ por_provincia: contar("PROVINCIA").slice(0, 10) }]),
-              { en_produccion_o_construccion: enMarcha.map((x) => ({ proyecto: x.NOMBRE, mineral: x["MINERAL PRINCIPAL"], provincia: x.PROVINCIA, etapa: x.ESTADO, controlante: x["CONTROLANTE (1°)"] })) },
-            ],
-            nota: "Cartera publicada por el SIACAM; no incluye minerales no metalíferos ni rocas de aplicación (están en otro archivo del mismo dataset).",
-            fuente: fuente(F.proyectosMineros, l),
-          };
         },
       },
     ],
