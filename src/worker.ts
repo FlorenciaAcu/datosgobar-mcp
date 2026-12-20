@@ -25,6 +25,8 @@ interface Env {
   ESPEJO?: Parameters<typeof usarEspejo>[0];
   /** Conteo anónimo de uso (src/uso.ts). */
   USO?: DatasetUso;
+  /** Token del Catálogo API-INDEC (secreto de Cloudflare: `wrangler secret put INDEC_API_TOKEN`). Lo usa src/indec.ts. */
+  INDEC_API_TOKEN?: string;
 }
 
 // Debe coincidir con `period` en wrangler.toml.
@@ -169,6 +171,8 @@ async function apiPanorama(url: URL): Promise<Response> {
 
 export default {
   async fetch(request: Request, env: Env, ctx?: { waitUntil(p: Promise<unknown>): void }): Promise<Response> {
+    // src/indec.ts lee el token de process.env, igual que en la versión local; los secretos de Workers llegan en env.
+    if (env.INDEC_API_TOKEN && typeof process !== "undefined" && process.env && !process.env.INDEC_API_TOKEN) process.env.INDEC_API_TOKEN = env.INDEC_API_TOKEN;
     const { pathname } = new URL(request.url);
     const archivoIcono = icono(pathname);
     if (archivoIcono) return archivoIcono;

@@ -8,9 +8,10 @@ import { ICONO_BASE } from "./icono.js";
 import { conCache } from "./cache.js";
 import { claveProvincia, esProvincia, nombreSector, panorama, PROVINCIAS, SECTOR_IDS, sectoresDeConsulta, type Panorama, type SectorId } from "./sectores.js";
 import { panoramaGuardado } from "./espejo.js";
+import { catalogoIndec, consultarIndec, describirIndec, CITA_INDEC } from "./indec.js";
 
 /** Versión del conector: se informa al cliente y separa el caché entre publicaciones. */
-const VERSION = "0.4.11";
+const VERSION = "0.5.0";
 
 const CKAN = "https://datos.gob.ar/api/3/action";
 const SERIES = "https://apis.datos.gob.ar/series/api";
@@ -478,7 +479,7 @@ server.registerTool(
       "Busca series de tiempo oficiales de Argentina en la API de Series de Tiempo: producción de petróleo y gas (total y por empresa), energía, minería, exportaciones e importaciones, IPC, tipo de cambio, EMAE, salarios, empleo, canastas básicas, entre otras. " +
       "Devuelve ids, no valores: los valores se traen con obtener_series. Cada resultado trae descripción, unidades, frecuencia, primera y última fecha con datos ('desde' y 'hasta'), dataset y fuente. " +
       "Orden: primero los indicadores clave (destacada: true), después las series vigentes y al final las marcadas 'desactualizada' (sin datos hace más de 18 meses) o 'discontinuada'. Revisar 'hasta' antes de elegir. " +
-      "Si nada coincide, devuelve una lista vacía: probar con menos palabras o sinónimos. Para archivos y tablas (no series) usar buscar_datasets; para traducir actividades o departamentos a códigos, buscar_codigos.",
+      "Si nada coincide, devuelve una lista vacía: probar con menos palabras o sinónimos. Para IPC, canastas, salarios, pobreza, EMAE y comercio exterior, datos_indec suele tener el último dato antes que esta API. Para archivos y tablas (no series) usar buscar_datasets; para traducir actividades o departamentos a códigos, buscar_codigos.",
     inputSchema: z.object({
           consulta: z.string().describe("Palabras clave en español, sin necesidad de tildes. p. ej. 'ipc nacional nivel general', 'tipo de cambio', 'canasta basica total', 'produccion petroleo neuquen'"),
           limite: z.number().int().min(1).max(50).default(10).describe("Cantidad máxima de series a devolver, de 1 a 50 (10 por defecto)"),
@@ -645,6 +646,56 @@ server.registerTool(
       datos,
       total_disponible: r.count,
     };
+  }),
+);
+
+// ---------- INDEC: Catálogo API-INDEC ----------
+
+server.registerTool(
+  "datos_indec",
+  {
+    title: "Datos del INDEC",
+    description:
+      "Consulta el Catálogo API-INDEC, la API oficial del INDEC: IPC por región y rubro, canastas básicas (CBA y CBT), canasta de crianza, salarios, pobreza e indigencia y mercado de trabajo (EPH), EMAE, producción industrial y minera, costo de la construcción, precios mayoristas, comercio exterior por país y proyecciones de población. " +
+      "Suele tener el último dato antes que la API de Series de Tiempo: para esos indicadores, preferir esta herramienta cuando importa el dato más reciente. " +
+      "Tres acciones: 'listar' (tablas disponibles), 'describir' (columnas, clave y los valores que toma cada columna en el período más reciente, para armar filtros) y 'consultar' (filas con filtros). " +
+      "Flujo habitual: describir la tabla, después consultar con filtros y ultimo_periodo=true. Cada respuesta trae la cita que exige la licencia (CC BY-SA 4.0); al usar los datos, citarla. " +
+      "Los valores pueden traer signos convencionales del INDEC (provisorio, estimado…): la respuesta los explica. Para series largas de otros organismos, usar buscar_series y obtener_series.",
+    inputSchema: z.object({
+      accion: z.enum(["listar", "describir", "consultar"]).default("consultar").describe("listar: tablas disponibles; describir: columnas y valores de una tabla; consultar: filas"),
+      tabla: z.string().optional().describe("id de la tabla (de 'listar'), p. ej. 'ipc_nacional' o 'valorizacion_canastas_cba_cbt'. Obligatoria para describir y consultar"),
+      filtros: z
+        .array(
+          z.object({
+            columna: z.string().describe("Nombre exacto de la columna (de 'describir')"),
+            operador: z
+              .enum(["igual", "distinto", "mayor", "mayor_o_igual", "menor", "menor_o_igual", "contiene", "en"])
+              .describe("'contiene' no distingue mayúsculas; 'en' recibe una lista de valores"),
+            valor: z.union([z.string(), z.number(), z.array(z.union([z.string(), z.number()]))]).describe("Valor a comparar; con 'en', una lista"),
+          }),
+        )
+        .max(10)
+        .optional()
+        .describe("Se combinan con Y. Los períodos se comparan como texto en el formato de la tabla (p. ej. '202611', '20261S' o '20263T')"),
+      columnas: z.array(z.string()).max(30).optional().describe("Columnas a devolver; por defecto, todas"),
+      orden: z.string().optional().describe("Orden en sintaxis 'columna.desc,otra.asc'. Por defecto, la clave de la tabla"),
+      limite: z.number().int().min(1).max(1000).default(100).describe("Filas a devolver, de 1 a 1000 (100 por defecto). La respuesta informa el total"),
+      desde_fila: z.number().int().min(0).optional().describe("Para paginar: cuántas filas saltear"),
+      ultimo_periodo: z.boolean().default(false).describe("true: solo el período más reciente que cumple los filtros (lo busca la herramienta)"),
+    }),
+    annotations: READ_ONLY,
+  },
+  safe(async ({ accion, tabla, filtros, columnas, orden, limite, desde_fila, ultimo_periodo }) => {
+    if (accion === "listar") {
+      const tablas = await catalogoIndec();
+      return {
+        tablas: tablas.map((t) => ({ id: t.id, titulo: t.titulo, descripcion: trunc(t.descripcion, 300), columna_de_periodo: t.columnaPeriodo })),
+        cita: CITA_INDEC,
+      };
+    }
+    if (!tabla) throw new Error("Falta 'tabla'. Usá accion='listar' para ver las tablas del INDEC.");
+    if (accion === "describir") return describirIndec(tabla);
+    return consultarIndec(tabla, { filtros, columnas, orden, limite, desde_fila, ultimo_periodo });
   }),
 );
 

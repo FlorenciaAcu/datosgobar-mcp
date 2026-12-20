@@ -5,9 +5,9 @@
 [![Licencia MIT](https://img.shields.io/badge/licencia-MIT-blue.svg)](LICENSE)
 [![datosgobar-mcp en Glama](https://glama.ai/mcp/servers/FlorenciaAcu/datosgobar-mcp/badges/score.svg)](https://glama.ai/mcp/servers/FlorenciaAcu/datosgobar-mcp)
 
-Servidor MCP para consultar el portal de datos abiertos del Estado argentino, [datos.gob.ar](https://datos.gob.ar), y sus APIs de Series de Tiempo y Georef desde Claude, ChatGPT o cualquier cliente MCP. Cada respuesta trae la fuente y la fecha del dato.
+Servidor MCP para consultar el portal de datos abiertos del Estado argentino, [datos.gob.ar](https://datos.gob.ar), sus APIs de Series de Tiempo y Georef, y los datos del INDEC desde su API oficial, desde Claude, ChatGPT o cualquier cliente MCP. Cada respuesta trae la fuente y la fecha del dato.
 
-Versión 0.4.11. Proyecto independiente, no oficial.
+Versión 0.5.0. Proyecto independiente, no oficial.
 
 ## Uso rápido
 
@@ -36,6 +36,7 @@ Habla el protocolo MCP 2026-07-28 y también el de 2025, sin sesiones (SDK v2 de
 | `ver_dataset` | Detalle de un dataset: periodicidad, cobertura y recursos (archivos) |
 | `leer_recurso` | Lee CSV, XLSX y ZIP con CSV adentro, con filtros y conteo. Agrupa y calcula sumas, promedios, mínimos, máximos y conteos en el servidor, y puede quedarse solo con el período más reciente. Los CSV (también dentro de un ZIP) se leen en streaming, sin descargarlos completos |
 | `panorama_sector` | Cifras más recientes de una industria estratégica, con comparación anual y fuente: petróleo y gas (incluidas la inversión prevista por empresa, las fracturas de pozos, las empresas de servicios de cada zona y los proveedores con nombre del registro nacional de proveedores, de 2021), combustibles, minería (incluidos litio, la cartera de proyectos, empresas de servicios de cada zona, proveedores con nombre y a quién les compran las mineras), electricidad y renovables, y telecomunicaciones. Se puede filtrar por provincia |
+| `datos_indec` | Datos del INDEC directo de su API oficial (Catálogo API-INDEC): IPC por región y rubro, canastas básicas, salarios, pobreza, mercado de trabajo, EMAE, producción industrial, costo de la construcción, precios mayoristas, comercio exterior y población. Suele tener el último dato antes que la API de Series de Tiempo. Lista y describe las tablas sin token; para traer datos usa un token del INDEC (la versión por URL ya lo tiene) |
 | `buscar_series` | Busca series de tiempo oficiales (IPC, tipo de cambio, EMAE…) |
 | `obtener_series` | Valores de series: rango, últimos N, variación mensual o interanual, cambio de frecuencia |
 | `buscar_codigos` | Traduce actividades (CLAE de AFIP y letra de sector) y departamentos a los códigos de los datos de empleo, salarios y establecimientos del CEP XXI, y al revés |
@@ -62,10 +63,16 @@ npm run build
 npm test        # prueba de humo contra las APIs reales
 ```
 
+### Token del INDEC (opcional)
+
+`datos_indec` necesita un token personal y gratuito para traer datos: registrate en [api.indec.gob.ar](https://api.indec.gob.ar), generá el token desde tu perfil y pasalo en la variable de entorno `INDEC_API_TOKEN`. Vence a los seis meses. Sin token, el resto de las herramientas funciona igual. La versión por URL ya tiene uno configurado.
+
 ### Claude Code
 
 ```bash
 claude mcp add datosgobar -- node <ruta>/datosgobar-mcp/dist/index.js
+# con token del INDEC:
+claude mcp add datosgobar --env INDEC_API_TOKEN=<tu_token> -- node <ruta>/datosgobar-mcp/dist/index.js
 ```
 
 ### Claude Desktop
@@ -77,7 +84,8 @@ En `claude_desktop_config.json`:
   "mcpServers": {
     "datosgobar": {
       "command": "node",
-      "args": ["<ruta>/datosgobar-mcp/dist/index.js"]
+      "args": ["<ruta>/datosgobar-mcp/dist/index.js"],
+      "env": { "INDEC_API_TOKEN": "<tu_token, opcional>" }
     }
   }
 }
@@ -146,6 +154,7 @@ Cuando un archivo no se puede leer desde la nube ni tiene copia, `leer_recurso` 
 
 - Lee CSV, XLSX y ZIP con CSV adentro. Los XLS antiguos, PDF, JSON y SHP quedan pendientes: con XLS y PDF devuelve un error que lo explica.
 - Los XLSX no se pueden leer por partes: se descargan completos hasta `max_mb`.
+- Los datos de `datos_indec` tienen licencia CC BY-SA 4.0: al reutilizarlos hay que citar «elaboración propia con base en datos del Catálogo API-INDEC». El conector no está afiliado al INDEC.
 - La fecha `metadata_modificada` del catálogo no garantiza que los datos estén al día: hay que revisar la cobertura real.
 - La API de Series responde a veces con 504. Hay reintentos, pero puede fallar igual.
 - Los datos de empleo y salarios cubren el empleo registrado: no incluyen el empleo no registrado.

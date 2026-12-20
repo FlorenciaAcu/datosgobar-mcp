@@ -10,6 +10,14 @@ const remoteUrl = process.argv[2] ?? process.env.MCP_URL;
 const fueraDeArgentina = process.env.FUERA_DE_ARGENTINA === "1";
 // Archivo de RENAPER que se lee desde la nube; en modo fuera de Argentina se pide por URL para no depender del catálogo.
 const CSV_NOMBRES = "https://datosabiertos.renaper.gob.ar/nombres_propios_frecuentes_anio_sexo_provincia_2012_2023.csv";
+// En local, el token del INDEC sale de .env.indec (no se sube a GitHub); sin él, se prueba que datos_indec explique cómo conseguirlo.
+// El cliente stdio solo pasa al servidor unas pocas variables de entorno: el token se agrega a mano.
+function envLocal() {
+  try { process.loadEnvFile(".env.indec"); } catch {}
+  const env = Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== undefined));
+  return env;
+}
+const tokenIndec = !!remoteUrl || !!envLocal().INDEC_API_TOKEN; // la versión publicada lo tiene como secreto
 const client = new Client({ name: "smoke-test", version: "0.0.0" }, {
   // MCP_PROTOCOLO=2026 fija el protocolo 2026-07-28 (el que usa claude.ai); MCP_PROTOCOLO=2025 fija el anterior.
   // Sin la variable, el cliente prueba primero el nuevo y cae al anterior si el servidor no lo ofrece.
@@ -18,7 +26,7 @@ const client = new Client({ name: "smoke-test", version: "0.0.0" }, {
 await client.connect(
   remoteUrl
     ? new StreamableHTTPClientTransport(new URL(remoteUrl), { requestInit: { headers: { "x-datosgobar-prueba": "1" } } }) // no cuenta como uso
-    : new StdioClientTransport({ command: process.execPath, args: ["dist/index.js"] }),
+    : new StdioClientTransport({ command: process.execPath, args: ["dist/index.js"], env: envLocal() }),
 );
 console.log(`Protocolo: ${client.getProtocolEra?.() === "modern" ? "2026-07-28" : "2025"}`);
 console.log("Transporte:", remoteUrl ? `HTTP ${remoteUrl}` : "stdio", fueraDeArgentina ? "(modo fuera de Argentina)" : "");
@@ -487,6 +495,37 @@ if (remoteUrl) {
   check(malo.status === 400, `api/panorama: rechaza un sector que no existe (${malo.status})`);
   const robots = await fetch(base + "/robots.txt", { redirect: "manual" });
   check(robots.status === 200 && (await robots.text()).includes("Allow: /"), "robots.txt permite indexar la raíz");
+}
+
+// ---------- INDEC (Catálogo API-INDEC) ----------
+{
+  const lista = await call("datos_indec", { accion: "listar" });
+  check(lista?.tablas?.some((t) => t.id === "ipc_nacional") && lista.tablas.length >= 15 && /CC BY-SA/.test(lista.cita), `datos_indec listar: trae las tablas del INDEC y la cita de la licencia (${lista?.tablas?.length})`);
+  const desc = await call("datos_indec", { accion: "describir", tabla: "ipc_nacional" });
+  check(desc?.columnas?.some((c) => c.nombre === "valor") && desc.columna_de_periodo === "periodo", "datos_indec describir: columnas y columna de período del IPC");
+  const filtrosIpc = [
+    { columna: "descripcion", operador: "igual", valor: "Nivel General" },
+    { columna: "region", operador: "igual", valor: "Nacional" },
+    { columna: "tipo_de_indicador", operador: "igual", valor: "v_m" },
+  ];
+  if (tokenIndec) {
+    check(desc?.valores_en_el_periodo_mas_reciente?.region?.includes("Nacional"), "datos_indec describir: muestra los valores de cada columna (región Nacional)");
+    const ipc = await call("datos_indec", { tabla: "ipc_nacional", ultimo_periodo: true, filtros: filtrosIpc });
+    const fila = ipc?.filas?.[0];
+    check(ipc?.filas?.length === 1 && typeof fila?.valor === "number" && /^\d{6}$/.test(fila.periodo), `datos_indec: IPC nacional, variación mensual del último mes (${fila?.periodo}: ${fila?.valor} %)`);
+    // El INDEC publica antes que la API de Series de Tiempo: su último mes nunca es anterior.
+    const serie = await call("obtener_series", { ids: ["148.3_INIVELNAL_DICI_M_26"], ultimos: 1 });
+    const mesSerie = String(serie?.datos_hasta ?? "").slice(0, 7).replace("-", "");
+    check(fila && mesSerie && fila.periodo >= mesSerie, `datos_indec: el IPC del INDEC llega al menos al mismo mes que Series de Tiempo (${fila?.periodo} y ${mesSerie})`);
+    check(!JSON.stringify(ipc).includes("Bearer") && /api\.indec\.gob\.ar/.test(ipc?.consulta ?? ""), "datos_indec: devuelve el link de la consulta sin el token");
+    const mala = await call("datos_indec", { tabla: "ipc_nacional", filtros: [{ columna: "provincia", operador: "igual", valor: "x" }] }, { expectError: true });
+    check(/provincia/.test(mala ?? "") && /Columnas de ipc_nacional/.test(mala ?? ""), "datos_indec: una columna inexistente explica cuáles hay");
+    const vacia = await call("datos_indec", { tabla: "ipc_nacional", filtros: [{ columna: "region", operador: "igual", valor: "Narnia" }] });
+    check(vacia?.total_que_cumple_los_filtros === 0 && /Ninguna fila/.test(vacia?.aviso ?? ""), "datos_indec: sin coincidencias, avisa y sugiere describir");
+  } else {
+    const sinToken = await call("datos_indec", { tabla: "ipc_nacional", ultimo_periodo: true, filtros: filtrosIpc }, { expectError: true });
+    check(/token/.test(sinToken ?? "") && /api\.indec\.gob\.ar/.test(sinToken ?? ""), "datos_indec sin token: explica cómo conseguirlo");
+  }
 }
 
 await client.close();
