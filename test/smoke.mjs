@@ -354,6 +354,9 @@ check(ind("telecomunicaciones", "cada 100 hogares")?.valor > 30 && ind("telecomu
 const nafta = ind("combustibles", "surtidor")?.detalle?.find((d) => /super/i.test(sinTildes(d.producto)));
 check(nafta?.mediana > 100 && nafta?.estaciones > 100, `panorama combustibles: nafta súper con precio y más de 100 estaciones (${nafta?.estaciones})`);
 
+// La serie de evolución es solo para el tablero (/api/panorama): el asistente no la recibe.
+check(Object.values(panoramas).every((p) => (p?.indicadores ?? []).every((i) => !("serie" in i))), "panorama_sector: no entrega la serie de evolución al asistente");
+
 // Con provincia: filtra y explica lo que no se abre por provincia (sin fallar).
 const neuquen = await call("panorama_sector", { sector: "petroleo_gas", provincia: "Neuquén" });
 const nacional = ind("petroleo_gas", "Producción de petróleo")?.valor;
@@ -469,6 +472,14 @@ if (remoteUrl) {
   check(raiz.includes('rel="icon"') && raiz.includes("florenciaux.com/mcp-datosgobar"), "ícono: la raíz declara el ícono y enlaza la página del conector");
   // Sin redirección ni canónica hacia el portfolio: si no, Google le asigna el ícono de florenciaux.com.
   check(!raiz.includes("http-equiv=\"refresh\"") && raiz.includes('rel="canonical" href="https://datos.florenciaux.com/"'), "ícono: la raíz es una página propia (sin redirección, canónica a sí misma)");
+  // Dirección pública del tablero de industrias: el panorama ya calculado, con la serie de cada indicador.
+  const api = await fetch(base + "/api/panorama?sector=petroleo_gas&provincia=Neuquén", { redirect: "manual" });
+  const pa = api.status === 200 ? await api.json() : null;
+  const petroleoApi = pa?.indicadores?.find((i) => i.indicador.startsWith("Producción de petróleo"));
+  check(api.headers.get("access-control-allow-origin") === "*" && pa?.desactualizado === false, `api/panorama: responde al día y se puede leer desde otro sitio (${api.status})`);
+  check(petroleoApi?.serie?.length === 24 && petroleoApi.serie.at(-1).valor === petroleoApi.valor, "api/panorama: la producción de petróleo de Neuquén trae 24 meses y el último coincide con la cifra");
+  const malo = await fetch(base + "/api/panorama?sector=narnia", { redirect: "manual" });
+  check(malo.status === 400, `api/panorama: rechaza un sector que no existe (${malo.status})`);
   const robots = await fetch(base + "/robots.txt", { redirect: "manual" });
   check(robots.status === 200 && (await robots.text()).includes("Allow: /"), "robots.txt permite indexar la raíz");
 }

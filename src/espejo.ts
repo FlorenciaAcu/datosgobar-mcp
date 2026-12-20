@@ -63,7 +63,19 @@ export const PREFIJO_PANORAMA = "__panorama|";
 /** Marca de la última corrida completa de scripts/panoramas.mjs, con la versión del conector que los calculó. */
 export const CLAVE_PANORAMAS = "__panoramas";
 /** Un panorama guardado se usa hasta 3 días después de calculado; después se vuelve a calcular en vivo. */
-const MAX_EDAD_PANORAMA_MS = 3 * 24 * 3600 * 1000;
+export const MAX_EDAD_PANORAMA_MS = 3 * 24 * 3600 * 1000;
+
+/** Panorama ya calculado para la dirección pública /api/panorama, aunque sea viejo: quien lo muestra ve la fecha y el aviso.
+ *  No calcula en vivo, para que esa dirección no pueda gastar el límite de CPU de Cloudflare. */
+export async function panoramaPublicado(sector: string, provincia: string): Promise<{ panorama: object; calculado: string; version?: string } | null> {
+  if (!kv) return null;
+  const [valor, marca] = await Promise.all([
+    kv.get(`${PREFIJO_PANORAMA}${sector}|${provincia}`, { type: "json" }).catch(() => null),
+    kv.get(CLAVE_PANORAMAS, { type: "json" }).catch(() => null) as Promise<{ calculado?: string; version?: string } | null>,
+  ]);
+  if (!valor || !marca?.calculado) return null;
+  return { panorama: valor as object, calculado: marca.calculado, version: marca.version };
+}
 
 /** Devuelve el panorama ya calculado, o null si no hay, si es de otra versión del conector o si tiene más de 3 días. */
 export async function panoramaGuardado(sector: string, provincia: string, version: string): Promise<unknown | null> {

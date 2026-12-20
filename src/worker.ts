@@ -1,7 +1,8 @@
 // Entrada para Cloudflare Workers. Solo atiende el endpoint del conector (/mcp).
 // Todo lo demás redirige a la página del conector en el portfolio.
 import { handleMcpRequest } from "./handler.js";
-import { usarEspejo } from "./espejo.js";
+import { MAX_EDAD_PANORAMA_MS, panoramaPublicado, usarEspejo } from "./espejo.js";
+import { claveProvincia, SECTOR_IDS, type SectorId } from "./sectores.js";
 import { registrarUso, type DatasetUso } from "./uso.js";
 // Archivos del ícono (assets/): wrangler los incluye como módulos según [[rules]] en wrangler.toml.
 import ICONO_SVG from "../assets/icon.svg";
@@ -141,7 +142,30 @@ a:focus-visible{outline:2px solid var(--accent);outline-offset:3px;border-radius
 <p class="nota">Proyecto independiente, no oficial. Usa los datos de <a href="https://datos.gob.ar/">datos.gob.ar</a>.</p>
 </main></body></html>`;
 
-const ROBOTS = "User-agent: *\nAllow: /\nDisallow: /mcp\n";
+const ROBOTS = "User-agent: *\nAllow: /\nDisallow: /mcp\nDisallow: /api/\n";
+
+/** Respuesta JSON pública: cualquier sitio puede leerla (son datos abiertos) y se guarda una hora en caché. */
+function json(datos: unknown, status = 200): Response {
+  return Response.json(datos, {
+    status,
+    headers: { "Access-Control-Allow-Origin": "*", "Cache-Control": status === 200 ? "public, max-age=3600" : "no-store" },
+  });
+}
+
+/** GET /api/panorama?sector=petroleo_gas&provincia=Neuquén: el panorama ya calculado de una industria, con la serie de
+ *  evolución de cada indicador. Es la fuente del tablero de industrias. Solo entrega lo calculado por scripts/panoramas.mjs:
+ *  nunca calcula en vivo. Si el cálculo tiene más de 3 días lo entrega igual, marcado como desactualizado. */
+async function apiPanorama(url: URL): Promise<Response> {
+  const sector = url.searchParams.get("sector") ?? "";
+  if (!SECTOR_IDS.includes(sector as SectorId)) return json({ error: `sector debe ser uno de: ${SECTOR_IDS.join(", ")}` }, 400);
+  const provincia = url.searchParams.get("provincia")?.trim() ?? "";
+  const guardado = await panoramaPublicado(sector, provincia ? claveProvincia(provincia) : "");
+  if (!guardado) {
+    return json({ error: provincia ? `No hay un panorama calculado de ${sector} para '${provincia}'.` : `Todavía no hay un panorama calculado de ${sector}.` }, 404);
+  }
+  const edad = Date.now() - Date.parse(guardado.calculado);
+  return json({ ...guardado.panorama, calculado: guardado.calculado, desactualizado: !(edad <= MAX_EDAD_PANORAMA_MS) });
+}
 
 export default {
   async fetch(request: Request, env: Env, ctx?: { waitUntil(p: Promise<unknown>): void }): Promise<Response> {
@@ -150,7 +174,8 @@ export default {
     if (archivoIcono) return archivoIcono;
     if (pathname === "/") return new Response(RAIZ, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": CACHE_ICONO } });
     if (pathname === "/robots.txt") return new Response(ROBOTS, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": CACHE_ICONO } });
-    if (pathname !== "/mcp") return Response.redirect(LANDING, 301);
+    const esApi = pathname === "/api/panorama";
+    if (pathname !== "/mcp" && !esApi) return Response.redirect(LANDING, 301);
     usarEspejo(env.ESPEJO);
 
     // Límite por IP (Cloudflare pone CF-Connecting-IP y no se puede falsificar desde afuera).
@@ -163,6 +188,7 @@ export default {
       const { success } = await limitador.limit({ key: clave });
       if (!success) return demasiadosPedidos();
     }
+    if (esApi) return request.method === "GET" ? apiPanorama(new URL(request.url)) : json({ error: "Solo GET." }, 405);
     // El conteo lee una copia del pedido y corre aparte: no demora la respuesta y, si falla, no la afecta.
     const conteo = registrarUso(env.USO, request.clone()).catch(() => {});
     ctx?.waitUntil(conteo);

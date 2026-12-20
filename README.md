@@ -6,7 +6,7 @@
 
 Servidor MCP para consultar el portal de datos abiertos del Estado argentino, [datos.gob.ar](https://datos.gob.ar), y sus APIs de Series de Tiempo y Georef desde Claude, ChatGPT o cualquier cliente MCP. Cada respuesta trae la fuente y la fecha del dato.
 
-Versión 0.4.3. Proyecto independiente, no oficial.
+Versión 0.4.4. Proyecto independiente, no oficial.
 
 ## Uso rápido
 
@@ -118,6 +118,8 @@ Para publicarla: `npm run deploy`. Antes de publicar compila y corre la prueba l
 **Copia diaria de Energía y Minería.** Como esos servidores solo responden dentro de Argentina, `scripts/espejo.mjs` corre una vez por día desde una conexión en Argentina (tarea programada), baja cada archivo tal cual, lo comprime y lo guarda en Workers KV con la URL original como clave. Solo sube lo que cambió. El Worker lee esa copia (`src/espejo.ts`) y la respuesta lo avisa con la fecha de la copia y de la última verificación. No se copian los archivos de más de 150 MB (como los históricos de producción por pozo). La prueba diaria falla si la última verificación tiene más de 3 días.
 
 **Panoramas ya calculados.** Calcular un panorama lee varios archivos a la vez y, en Cloudflare, puede pasarse del límite de CPU y memoria de un pedido. Por eso `scripts/panoramas.mjs` los calcula al final de la copia diaria y después de cada publicación, con el mismo código del conector, para el total del país y cada provincia, y los guarda en KV (solo los que cambiaron). El conector entrega esos (con el campo `calculado`) si son de su misma versión y tienen hasta 3 días; si no, calcula en vivo como antes. La prueba diaria avisa si dejan de actualizarse.
+
+**Datos para el tablero de industrias.** `GET https://datos.florenciaux.com/api/panorama?sector=petroleo_gas&provincia=Neuquén` entrega en JSON esos mismos panoramas ya calculados, con la serie de evolución de cada indicador que la tiene (24 meses, 8 trimestres o 10 años). Se puede leer desde cualquier sitio, se guarda una hora en caché y tiene el mismo límite de pedidos por IP que el conector. Nunca calcula en vivo: si el último cálculo tiene más de 3 días lo entrega igual, con `desactualizado: true`, para que quien lo muestre avise. El asistente no recibe la serie en `panorama_sector`, para no alargar la respuesta.
 
 Cuando un archivo no se puede leer desde la nube ni tiene copia, `leer_recurso` lo explica y sugiere la versión local. Vercel también se probó: desde Washington y San Pablo los servidores del Estado tampoco responden; la columna queda como registro.
 

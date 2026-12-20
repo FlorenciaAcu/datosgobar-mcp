@@ -10,7 +10,7 @@ import { claveProvincia, panorama, SECTOR_IDS, sectoresDeConsulta, type Panorama
 import { panoramaGuardado } from "./espejo.js";
 
 /** Versión del conector: se informa al cliente y separa el caché entre publicaciones. */
-const VERSION = "0.4.3";
+const VERSION = "0.4.4";
 
 const CKAN = "https://datos.gob.ar/api/3/action";
 const SERIES = "https://apis.datos.gob.ar/series/api";
@@ -298,7 +298,8 @@ server.registerTool(
     }
     return {
       ...resultado,
-      indicadores: resultado.indicadores.map((i) => ({ ...i, ...(i.periodo ? frescura(finDePeriodo(i.periodo)) : {}) })),
+      // La serie de evolución es para el tablero de industrias (/api/panorama): al asistente le alcanza con el último dato y la comparación.
+      indicadores: resultado.indicadores.map(({ serie: _serie, ...i }) => ({ ...i, ...(i.periodo ? frescura(finDePeriodo(i.periodo)) : {}) })),
       como_citar: "Citar cada cifra con su organismo y el link de ficha_dataset; si trae copia_descargada, aclarar que se leyó una copia de esa fecha porque el servidor original no acepta conexiones desde fuera de Argentina.",
     };
   }),

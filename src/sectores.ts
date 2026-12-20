@@ -137,6 +137,10 @@ export interface Indicador {
   unidad?: string;
   periodo?: string;
   comparacion?: { periodo: string; valor: number; variacion_pct: number | null };
+  /** Evolución reciente, del período más viejo al más nuevo (24 meses, 8 trimestres o 10 años), en la misma unidad que valor.
+   *  Si el valor suma 12 meses, la serie es mes a mes. La usa el tablero de industrias; panorama_sector no la entrega al
+   *  asistente para no alargar la respuesta. */
+  serie?: { periodo: string; valor: number }[];
   detalle?: Record<string, unknown>[];
   nota?: string;
   fuente: { organismo: string; ficha_dataset: string; descarga: string; copia_descargada?: string };
@@ -203,8 +207,13 @@ function ultimoYAnio(filas: Record<string, string>[], periodo: (f: Record<string
   const previo = anterior(ultimo);
   const vu = porPeriodo.get(ultimo)!;
   const vp = porPeriodo.get(previo);
-  return { periodo: ultimo, valor: vu, comparacion: vp === undefined ? undefined : { periodo: previo, valor: vp, variacion_pct: pct(vu, vp) } };
+  const largo = ultimo.includes("-T") ? 8 : ultimo.includes("-") ? 24 : 10;
+  const serie = periodos.slice(-largo).map((p) => ({ periodo: p, valor: porPeriodo.get(p)! }));
+  return { periodo: ultimo, valor: vu, serie, comparacion: vp === undefined ? undefined : { periodo: previo, valor: vp, variacion_pct: pct(vu, vp) } };
 }
+
+/** La serie de ultimoYAnio en la unidad y el redondeo del indicador. */
+const enUnidad = (u: { serie: { periodo: string; valor: number }[] }, f: (v: number) => number) => u.serie.map((x) => ({ periodo: x.periodo, valor: f(x.valor) }));
 
 const anioAntes = (p: string) => (p.includes("-T") ? `${Number(p.slice(0, 4)) - 1}${p.slice(4)}` : mesAnterior(p, 12));
 
@@ -284,6 +293,7 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
             unidad: "m³ por día",
             periodo: u.periodo,
             comparacion: u.comparacion && { ...u.comparacion, valor: r(u.comparacion.valor, 0) },
+            serie: enUnidad(u, (v) => r(v, 0)),
             nota: `Equivale a unos ${Math.round((u.valor * M3_A_BARRILES) / 1000)} mil barriles por día (1 m³ = 6,29 barriles).`,
             fuente: fuente(f, l),
           };
@@ -303,6 +313,7 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
             unidad: "millones de m³ por día",
             periodo: u.periodo,
             comparacion: u.comparacion && { ...u.comparacion, valor: r(u.comparacion.valor / 1000, 1) },
+            serie: enUnidad(u, (v) => r(v / 1000, 1)),
             fuente: fuente(f, l),
           };
         },
@@ -441,6 +452,8 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
             unidad: "millones de USD FOB",
             periodo: `${mesAnterior(ultimo, 11)} a ${ultimo}`,
             comparacion: { periodo: `${mesAnterior(ultimo, 23)} a ${mesAnterior(ultimo, 12)}`, valor: r(totalPrev / 1e6, 0), variacion_pct: pct(total, totalPrev) },
+            // Mes a mes (el valor suma 12 meses).
+            serie: meses.slice(-24).map((m) => ({ periodo: m, valor: r(suma(new Set([m])) / 1e6, 1) })),
             detalle: grupos,
             fuente: fuente(F.expoMinerales, l),
           };
@@ -463,6 +476,7 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
               unidad: "millones de USD FOB",
               periodo: u.periodo,
               comparacion: u.comparacion && { ...u.comparacion, valor: r(u.comparacion.valor, 1) },
+              serie: enUnidad(u, (v) => r(v, 1)),
               nota: u.periodo === anio ? `Es el ${r((u.valor / total) * 100, 1)} % de las exportaciones mineras del país ese año.` : undefined,
               fuente: fuente(F.expoMineraProvincia, l),
             };
@@ -499,6 +513,7 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
               unidad: "millones de USD FOB",
               periodo: expo.periodo,
               comparacion: expo.comparacion && { ...expo.comparacion, valor: r(expo.comparacion.valor, 0) },
+              serie: enUnidad(expo, (v) => r(v, 0)),
               nota: `Fue el ${r(num(ultExpo["Participación_sobre_total_exportado"]) * 100, 1)} % de las exportaciones mineras.`,
               fuente: fuente(F.expoLitio, le),
             },
@@ -508,6 +523,7 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
               unidad: "toneladas",
               periodo: prod.periodo,
               comparacion: prod.comparacion && { ...prod.comparacion, valor: r(prod.comparacion.valor, 0) },
+              serie: enUnidad(prod, (v) => r(v, 0)),
               fuente: fuente(F.produccionLitio, lp),
             },
           ];
@@ -618,7 +634,7 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
           if (!filas.length) throw new Error(`ENACOM no informa ${provincia}`);
           const u = ultimoYAnio(filas, trimestreDe, (x) => num(x.accesos_cada_100_hogares), anioAntes);
           const res: Indicador[] = [
-            { indicador: "Accesos a internet fija cada 100 hogares", valor: r(u.valor, 1), unidad: "accesos cada 100 hogares", periodo: u.periodo, comparacion: u.comparacion, fuente: fuente(f, l) },
+            { indicador: "Accesos a internet fija cada 100 hogares", valor: r(u.valor, 1), unidad: "accesos cada 100 hogares", periodo: u.periodo, comparacion: u.comparacion, serie: enUnidad(u, (v) => r(v, 1)), fuente: fuente(f, l) },
           ];
           if (!provincia) {
             const lp = await leer(F.internetPenetracionProv.url);
@@ -645,7 +661,7 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
           const filas = provincia ? l.filas.filter((x) => mismaProvincia(x.provincia, provincia)) : l.filas;
           if (!filas.length) throw new Error(`ENACOM no informa ${provincia}`);
           const u = ultimoYAnio(filas, trimestreDe, (x) => num(x.Mbps), anioAntes);
-          return { indicador: "Velocidad media de descarga de internet fija", valor: r(u.valor, 1), unidad: "Mbps", periodo: u.periodo, comparacion: u.comparacion, fuente: fuente(f, l) };
+          return { indicador: "Velocidad media de descarga de internet fija", valor: r(u.valor, 1), unidad: "Mbps", periodo: u.periodo, comparacion: u.comparacion, serie: enUnidad(u, (v) => r(v, 1)), fuente: fuente(f, l) };
         },
       },
       {
@@ -685,6 +701,7 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
             unidad: "líneas",
             periodo: u.periodo,
             comparacion: u.comparacion,
+            serie: u.serie,
             detalle: [{ prepago: num(ult.prepago), pospago: num(ult.pospago), lineas_cada_100_habitantes: pen ? num(pen.accesos_100_hab) : null }],
             fuente: fuente(F.movilAccesos, la),
           };
