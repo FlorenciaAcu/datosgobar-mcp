@@ -361,8 +361,10 @@ const RE_ROW = reEtiqueta("row");
 const RE_C = new RegExp(`<${NS}c\\b([^>]*?)(?:/>|>([\\s\\S]*?)</${NS}c>)`, "g");
 const RE_V = new RegExp(`<${NS}v\\b[^>]*>([\\s\\S]*?)</${NS}v>`);
 const RE_IS = new RegExp(`<${NS}is\\b[^>]*>([\\s\\S]*?)</${NS}is>`);
+const RE_IS_SIMPLE = /^<is><t(?:\s[^>]*)?>([^<]*)<\/t><\/is>$/; // texto en la celda sin formato: el caso habitual
 
 function xmlTexto(s: string): string {
+  if (!s.includes("&")) return s; // lo habitual: sin entidades, no hace falta recorrer el texto
   return s.replace(/&(?:#x([0-9a-f]+)|#(\d+)|(amp|lt|gt|quot|apos));/gi, (_, hex, dec, nombre) => {
     if (hex) return String.fromCodePoint(parseInt(hex, 16));
     if (dec) return String.fromCodePoint(parseInt(dec, 10));
@@ -380,8 +382,24 @@ function atributos(tag: string): Record<string, string> {
   return out;
 }
 
+// En filas y celdas solo importan r (posición) y t (tipo). Se leen directo, sin armar todos los atributos:
+// es lo que más se repite (una vez por celda) y en la nube el tiempo de procesamiento por consulta es limitado.
+const RE_ATR_R = /(?:^|\s)(?:[\w.-]+:)?r\s*=\s*(?:"([^"]*)"|'([^']*)')/;
+const RE_ATR_T = /(?:^|\s)(?:[\w.-]+:)?t\s*=\s*(?:"([^"]*)"|'([^']*)')/;
+const atributoDe = (tag: string, re: RegExp): string | undefined => {
+  const m = re.exec(tag);
+  return m ? xmlTexto(m[1] ?? m[2] ?? "") : undefined;
+};
+
 /** Concatena los <t> de un texto con formato, sin la guía fonética (<rPh>). */
-const textoDe = (xml: string) => [...xml.replace(RE_RPH, "").matchAll(RE_T)].map((m) => xmlTexto(m[1] ?? "")).join("");
+const RE_T_SIMPLE = /^<t(?:\s[^>]*)?>([^<]*)<\/t>$/; // el caso habitual: un solo <t> sin formato
+const textoDe = (xml: string) => {
+  const simple = RE_T_SIMPLE.exec(xml);
+  if (simple) return xmlTexto(simple[1]);
+  let texto = "";
+  for (const m of (xml.includes("rPh") ? xml.replace(RE_RPH, "") : xml).matchAll(RE_T)) texto += xmlTexto(m[1] ?? "");
+  return texto;
+};
 
 function columnaIndice(ref: string): number {
   let n = 0;
@@ -444,21 +462,26 @@ function leerXlsx(buf: Uint8Array, opts: OpcionesArchivo): Lectura {
     let m: RegExpExecArray | null;
     while (!listo && (m = RE_ROW.exec(xml))) {
       ultimo = RE_ROW.lastIndex;
-      const attrsFila = atributos(m[0].slice(0, m[0].indexOf(">") + 1));
-      fila = attrsFila.r ? Number(attrsFila.r) : fila + 1;
+      const rFila = atributoDe(m[0].slice(0, m[0].indexOf(">") + 1), RE_ATR_R);
+      fila = rFila ? Number(rFila) : fila + 1;
       const celdas: string[] = [];
       let i = 0;
       for (const c of (m[1] ?? "").matchAll(RE_C)) {
-        const a = atributos(c[1] ?? "");
-        const col = a.r ? columnaIndice(a.r) : i;
+        const attrs = c[1] ?? "";
+        const r = atributoDe(attrs, RE_ATR_R);
+        const t = atributoDe(attrs, RE_ATR_T);
+        const col = r ? columnaIndice(r) : i;
         i = col + 1;
         const cuerpo = c[2] ?? "";
         let v: string;
-        if (a.t === "inlineStr") v = textoDe(RE_IS.exec(cuerpo)?.[1] ?? "");
+        if (t === "inlineStr") {
+          const simple = RE_IS_SIMPLE.exec(cuerpo);
+          v = simple ? xmlTexto(simple[1]) : textoDe(RE_IS.exec(cuerpo)?.[1] ?? "");
+        }
         else {
           const crudo = xmlTexto(RE_V.exec(cuerpo)?.[1] ?? "");
-          if (a.t === "s") v = textos[Number(crudo)] ?? "";
-          else if (a.t === "str" || a.t === "e" || a.t === "b") v = crudo;
+          if (t === "s") v = textos[Number(crudo)] ?? "";
+          else if (t === "str" || t === "e" || t === "b") v = crudo;
           else v = numeroLimpio(crudo);
         }
         celdas[col] = v;
