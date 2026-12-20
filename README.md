@@ -6,7 +6,7 @@
 
 Servidor MCP para consultar el portal de datos abiertos del Estado argentino, [datos.gob.ar](https://datos.gob.ar), y sus APIs de Series de Tiempo y Georef desde Claude, ChatGPT o cualquier cliente MCP. Cada respuesta trae la fuente y la fecha del dato.
 
-Versión 0.4.5. Proyecto independiente, no oficial.
+Versión 0.4.6. Proyecto independiente, no oficial.
 
 ## Uso rápido
 
@@ -34,7 +34,7 @@ Habla el protocolo MCP 2026-07-28 y también el de 2025, sin sesiones (SDK v2 de
 | `buscar_datasets` | Búsqueda por texto, con filtros por tema, organismo y formato. Con orden `recientes` o `creados`, muestra las novedades del portal |
 | `ver_dataset` | Detalle de un dataset: periodicidad, cobertura y recursos (archivos) |
 | `leer_recurso` | Lee CSV, XLSX y ZIP con CSV adentro, con filtros y conteo. Agrupa y calcula sumas, promedios, mínimos, máximos y conteos en el servidor, y puede quedarse solo con el período más reciente. Los CSV (también dentro de un ZIP) se leen en streaming, sin descargarlos completos |
-| `panorama_sector` | Cifras más recientes de una industria estratégica, con comparación anual y fuente: petróleo y gas (incluidas la inversión prevista por empresa y las fracturas de pozos), combustibles, minería (incluido litio), electricidad y renovables, y telecomunicaciones. Se puede filtrar por provincia |
+| `panorama_sector` | Cifras más recientes de una industria estratégica, con comparación anual y fuente: petróleo y gas (incluidas la inversión prevista por empresa, las fracturas de pozos y las empresas de servicios de cada zona), combustibles, minería (incluidos litio, empresas de servicios de cada zona y a quién les compran las mineras), electricidad y renovables, y telecomunicaciones. Se puede filtrar por provincia |
 | `buscar_series` | Busca series de tiempo oficiales (IPC, tipo de cambio, EMAE…) |
 | `obtener_series` | Valores de series: rango, últimos N, variación mensual o interanual, cambio de frecuencia |
 | `buscar_codigos` | Traduce actividades (CLAE de AFIP y letra de sector) y departamentos a los códigos de los datos de empleo, salarios y establecimientos del CEP XXI, y al revés |

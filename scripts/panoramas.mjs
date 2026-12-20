@@ -41,7 +41,7 @@ const namespaceId = () => readFileSync(join(RAIZ, "wrangler.toml"), "utf8").matc
 // Cada archivo se baja una sola vez para todos los panoramas.
 const leidos = new Map();
 const leer = (url) => {
-  if (!leidos.has(url)) leidos.set(url, leerArchivo({ url, filas: 100_000, contar: false, maxBytes: 20e6, timeoutMs: 120_000, remoto: false }));
+  if (!leidos.has(url)) leidos.set(url, leerArchivo({ url, filas: 300_000, contar: false, maxBytes: 20e6, timeoutMs: 120_000, remoto: false }));
   return leidos.get(url);
 };
 

@@ -342,7 +342,10 @@ for (const sector of Object.keys(MAX_MESES)) {
   panoramas[sector] = p;
   check(p?.indicadores?.length > 0 && p.no_disponibles?.length === 0, `panorama_sector ${sector}: calcula todos sus indicadores${p?.no_disponibles?.length ? " (faltan: " + p.no_disponibles.map((n) => n.indicador + ": " + n.motivo).join("; ") + ")" : ""}`);
   // Un dato anual de un año cerrado (fracturas: el año en curso llega incompleto) se mide hasta el fin de ese año: tolera 15 meses.
-  const maximo = (i) => (/^\d{4}$/.test(String(i.datos_hasta)) ? Math.max(MAX_MESES[sector], 15) : MAX_MESES[sector]);
+  // Los datos anuales toleran 15 meses. Los que el organismo dejó de publicar (establecimientos por departamento, compras
+  // mineras) se muestran como «último año publicado» y no cuentan como desactualizados.
+  const ultimoPublicado = (i) => /último año publicado/.test(String(i.nota ?? ""));
+  const maximo = (i) => (ultimoPublicado(i) ? Infinity : /^\d{4}$/.test(String(i.datos_hasta)) ? Math.max(MAX_MESES[sector], 15) : MAX_MESES[sector]);
   const viejos = (p?.indicadores ?? []).filter((i) => i.meses_de_antiguedad > maximo(i));
   check(viejos.length === 0, `panorama_sector ${sector}: datos recientes${viejos.length ? " (viejos: " + viejos.map((i) => `${i.indicador} ${i.datos_hasta}`).join("; ") + ")" : ""}`);
   check((p?.indicadores ?? []).every((i) => i.fuente?.ficha_dataset?.startsWith("https://datos.gob.ar/dataset/") && i.fuente?.descarga), `panorama_sector ${sector}: cada indicador trae ficha y descarga`);

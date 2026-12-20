@@ -43,6 +43,8 @@ const F = {
   internetTecnologia: { organismo: "ENACOM", dataset: "internet-fija", url: `${ENACOM}/internet_accesos_tecnologias.csv` },
   internetTecnologiaProv: { organismo: "ENACOM", dataset: "internet-fija", url: `${ENACOM}/internet_accesos_tecnologias_provincias.csv` },
   movilAccesos: { organismo: "ENACOM", dataset: "comunicaciones-moviles", url: `${ENACOM}/comunicaciones_moviles_accesos.csv` },
+  establecimientos: { organismo: "Secretaría de Industria y Comercio (CEP XXI)", dataset: "distribucion-geografica-de-los-establecimientos-productivos", url: "https://cdn.produccion.gob.ar/cdn-cep/establecimientos-productivos/Datos_por_departamento_y_actividad.csv" },
+  comprasMineras: { organismo: "Secretaría de Minería", dataset: "compras-realizadas-por-empresas-mineras-siacam", url: `${MECON}/Proveedores/Compras-por-rama-vendedora-agrupada.csv` },
   inversionesPrevistas: { organismo: "Secretaría de Energía", dataset: "inversiones-en-mercado-de-hidrocarburos-upstream", url: `${ENERGIA}/ac74f447-29d9-42a1-a763-f0f3b0912e9c/resource/0da4677a-07bd-4f6b-9118-639ae4925e7d/download/resolucion_2057_inversiones_previstas_ano_actual.csv` },
   fracturas: { organismo: "Secretaría de Energía", dataset: "datos-de-fractura-de-pozos-adjunto-iv", url: `${ENERGIA}/77b0fc80-5850-4b00-bf5b-2fc2bf32c950/resource/499aab37-216e-45b6-9a10-37f765f6bda1/download/datos_de_fractura_de_pozos_de_hidrocarburos_adjunto_iv_actualizacion_diaria_208.csv` },
   movilPenetracion: { organismo: "ENACOM", dataset: "comunicaciones-moviles", url: `${ENACOM}/comunicaciones_moviles_penetracion.csv` },
@@ -131,7 +133,7 @@ export function sectoresDeConsulta(consulta: string): Sector[] {
 // ---------- Panoramas ----------
 
 /** Lee un archivo completo (son chicos) y devuelve sus filas y los datos para citar la fuente. */
-export type Leer = (url: string) => Promise<Pick<Lectura, "filas" | "copia">>;
+export type Leer = (url: string) => Promise<Pick<Lectura, "filas" | "copia"> & { archivo_completo?: boolean }>;
 
 export interface Indicador {
   indicador: string;
@@ -275,6 +277,69 @@ function indicadorCambios(k: ReturnType<typeof ranking>, que: string, unidad: st
 
 type Calculo = (leer: Leer, provincia?: string) => Promise<Indicador | Indicador[]>;
 
+/** Rubros de servicios que se cuentan en cada zona, por código de actividad a dos dígitos (CLAE de AFIP). */
+const RUBROS: { rubro: string; clae2: number[] }[] = [
+  { rubro: "Informática y servicios de información", clae2: [62, 63] },
+  { rubro: "Servicios contables, jurídicos y de consultoría de gestión", clae2: [69, 70] },
+  { rubro: "Ingeniería, arquitectura y ensayos técnicos", clae2: [71] },
+  { rubro: "Reparación e instalación de maquinaria y equipos", clae2: [33] },
+  { rubro: "Transporte terrestre de cargas y pasajeros", clae2: [49] },
+  { rubro: "Alquiler de vehículos, maquinaria y equipos", clae2: [77] },
+  { rubro: "Seguridad e investigación", clae2: [80] },
+  { rubro: "Limpieza y mantenimiento de edificios", clae2: [81] },
+  { rubro: "Comidas y bebidas (restaurantes y catering)", clae2: [56] },
+];
+
+/** Quién le da servicios a la industria en cada zona y cuántas empresas de otros rubros hay: lo que necesita saber quien
+ *  quiere ofrecerle un servicio. Sale de los establecimientos con empleo registrado (CEP XXI, datos de AFIP). */
+function serviciosEnLaZona(clientes: { apoyo: number; extraccion: number[]; nombreApoyo: string; nombreExtraccion: string }): Calculo {
+  return async (leer, provincia) => {
+    const f = F.establecimientos;
+    const l = await leer(f.url);
+    if (l.archivo_completo === false) throw new Error("el archivo de establecimientos no se leyó completo");
+    const anio = l.filas.map((x) => x.anio).filter((a) => /^\d{4}$/.test(a)).sort().at(-1);
+    if (!anio) throw new Error("el archivo no trae años legibles");
+    const filas = l.filas.filter((x) => x.anio === anio && (!provincia || mismaProvincia(x.provincia, provincia)));
+    if (!filas.length) throw new Error(`no hay establecimientos informados en ${provincia}`);
+    type Cuenta = { establecimientos: number; empleo: number };
+    const vacia = (): Cuenta => ({ establecimientos: 0, empleo: 0 });
+    const zonas = new Map<string, { servicios: Cuenta; extraccion: Cuenta; rubros: Cuenta[] }>();
+    const total = { servicios: vacia(), extraccion: vacia(), rubros: RUBROS.map(vacia) };
+    for (const x of filas) {
+      const clae6 = Number(x.clae6);
+      const clae2 = Number(x.clae2);
+      const est = num(x.Establecimientos) || 0;
+      const emp = num(x.Empleo) || 0;
+      const nombre = provincia ? x.departamento : x.provincia;
+      if (!zonas.has(nombre)) zonas.set(nombre, { servicios: vacia(), extraccion: vacia(), rubros: RUBROS.map(vacia) });
+      const z = zonas.get(nombre)!;
+      const sumar = (c: Cuenta[]) => c.forEach((k) => ((k.establecimientos += est), (k.empleo += emp)));
+      if (clae6 === clientes.apoyo) sumar([z.servicios, total.servicios]);
+      if (clientes.extraccion.includes(clae2)) sumar([z.extraccion, total.extraccion]);
+      RUBROS.forEach((r, i) => r.clae2.includes(clae2) && sumar([z.rubros[i], total.rubros[i]]));
+    }
+    const rubros = (c: Cuenta[]) => RUBROS.map((r, i) => ({ rubro: r.rubro, ...c[i] }));
+    const porZona = [...zonas]
+      .filter(([, z]) => z.servicios.establecimientos + z.extraccion.establecimientos > 0)
+      .sort((a, b) => b[1].servicios.establecimientos - a[1].servicios.establecimientos || b[1].extraccion.establecimientos - a[1].extraccion.establecimientos)
+      .slice(0, 24)
+      .map(([nombre, z]) => ({ [provincia ? "departamento" : "provincia"]: nombre, servicios: z.servicios, extraccion: z.extraccion, rubros: rubros(z.rubros) }));
+    return {
+      indicador: `${clientes.nombreApoyo}, empresas que extraen y otros servicios en la zona (${anio})`,
+      valor: total.servicios.establecimientos,
+      unidad: `establecimientos de ${clientes.nombreApoyo.toLowerCase()}`,
+      periodo: anio,
+      detalle: [
+        { zona: { servicios: total.servicios, extraccion: total.extraccion, rubros: rubros(total.rubros) } },
+        { [provincia ? "por_departamento" : "por_provincia"]: porZona },
+        { nombres: { servicios: clientes.nombreApoyo, extraccion: clientes.nombreExtraccion } },
+      ],
+      nota: `Establecimientos con empleo registrado en ${anio}, según AFIP: cuenta sedes, no empresas (una empresa puede tener varias), y no incluye monotributistas ni trabajo informal. Es el último año publicado.`,
+      fuente: fuente(f, l),
+    };
+  };
+}
+
 const M3_A_BARRILES = 6.2898;
 
 const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: string; calcular: Calculo }[] }> = {
@@ -388,6 +453,10 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
         },
       },
       {
+        indicador: "Servicios a la industria en la zona",
+        calcular: serviciosEnLaZona({ apoyo: 91000, extraccion: [6], nombreApoyo: "Servicios de apoyo al petróleo y el gas", nombreExtraccion: "Operadoras petroleras" }),
+      },
+      {
         indicador: "Inversión prevista",
         async calcular(leer, provincia) {
           const f = F.inversionesPrevistas;
@@ -416,6 +485,7 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
             const c = concepto(x);
             if (/^perforacion/.test(c)) return "Perforación de pozos";
             if (/^(reparacion de pozos|conversion de pozos|abandono de pozos)/.test(c)) return "Reparación, conversión y abandono de pozos";
+            if (/telecomunic|informatic|sistemas|software|automatizacion/.test(c)) return "Telecomunicaciones, sistemas y automatización";
             if (/ducto|redes de captacion/.test(c)) return "Ductos y redes de captación";
             if (/planta|bateria|instalacion|equipo|motor|compresor/.test(c)) return "Plantas, instalaciones y equipos";
             if (/sismic|geolog|geofis/.test(c)) return "Estudios sísmicos y geológicos";
@@ -556,6 +626,32 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
   mineria: {
     nombre: "Minería",
     calculos: [
+      {
+        indicador: "Servicios a la industria en la zona",
+        calcular: serviciosEnLaZona({ apoyo: 99000, extraccion: [7, 8], nombreApoyo: "Servicios de apoyo a la minería", nombreExtraccion: "Mineras y canteras" }),
+      },
+      {
+        indicador: "A quién le compran las mineras",
+        async calcular(leer, provincia) {
+          if (provincia) throw new Error("el archivo es solo del total del país");
+          const f = F.comprasMineras;
+          const l = await leer(f.url);
+          const col = (x: Record<string, string>, k: string) => x[Object.keys(x).find((c) => fold(c).startsWith(fold(k))) ?? k];
+          const filas = l.filas
+            .map((x) => ({ rama: col(x, "Rama vendedora"), participacion_pct: r(num(col(x, "Indicador")) * 100, 1) }))
+            .filter((x) => x.rama && Number.isFinite(x.participacion_pct))
+            .sort((a, b) => b.participacion_pct - a.participacion_pct);
+          if (!filas.length) throw new Error("el archivo no trae datos");
+          return {
+            indicador: "A quién le compran las empresas mineras, por rubro del vendedor (2019)",
+            periodo: "2019",
+            unidad: "% de las compras a proveedores",
+            detalle: filas,
+            nota: "Parte de lo que las empresas mineras les compraron a sus proveedores en 2019, según el rubro del vendedor (CEP XXI con datos de AFIP). Es el último año publicado.",
+            fuente: fuente(f, l),
+          };
+        },
+      },
       {
         indicador: "Exportaciones mineras",
         async calcular(leer, provincia) {

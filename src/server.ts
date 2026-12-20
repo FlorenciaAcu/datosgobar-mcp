@@ -10,7 +10,7 @@ import { claveProvincia, panorama, SECTOR_IDS, sectoresDeConsulta, type Panorama
 import { panoramaGuardado } from "./espejo.js";
 
 /** Versión del conector: se informa al cliente y separa el caché entre publicaciones. */
-const VERSION = "0.4.5";
+const VERSION = "0.4.6";
 
 const CKAN = "https://datos.gob.ar/api/3/action";
 const SERIES = "https://apis.datos.gob.ar/series/api";
@@ -276,7 +276,7 @@ server.registerTool(
   },
   safe(async ({ sector, provincia }) => {
     const leer = (url: string) =>
-      leerArchivo({ url, filas: 100_000, contar: false, maxBytes: 20e6, timeoutMs: limites.csvTimeoutMs, remoto: limites.remoto });
+      leerArchivo({ url, filas: 300_000, contar: false, maxBytes: 20e6, timeoutMs: limites.csvTimeoutMs, remoto: limites.remoto });
     const prov = provincia?.trim() || undefined;
     let resultado: Panorama;
     try {
