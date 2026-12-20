@@ -6,7 +6,7 @@ import { leerArchivo } from "./archivos.js";
 import { fold } from "./csv.js";
 import { ICONO_BASE } from "./icono.js";
 import { conCache } from "./cache.js";
-import { claveProvincia, panorama, SECTOR_IDS, sectoresDeConsulta, type Panorama, type SectorId } from "./sectores.js";
+import { claveProvincia, esProvincia, nombreSector, panorama, PROVINCIAS, SECTOR_IDS, sectoresDeConsulta, type Panorama, type SectorId } from "./sectores.js";
 import { panoramaGuardado } from "./espejo.js";
 
 /** Versión del conector: se informa al cliente y separa el caché entre publicaciones. */
@@ -278,6 +278,15 @@ server.registerTool(
     const leer = (url: string) =>
       leerArchivo({ url, filas: 300_000, contar: false, maxBytes: 20e6, timeoutMs: limites.csvTimeoutMs, remoto: limites.remoto });
     const prov = provincia?.trim() || undefined;
+    // Una provincia que no existe no tiene panorama guardado: se responde antes de calcular en vivo, que lee archivos grandes.
+    if (prov && !esProvincia(prov)) {
+      return {
+        sector: nombreSector(sector),
+        provincia: prov,
+        indicadores: [],
+        no_disponibles: [{ indicador: "Todos", motivo: `No se reconoce la provincia '${prov}'. Provincias válidas: ${PROVINCIAS.join(", ")}.` }],
+      };
+    }
     let resultado: Panorama;
     try {
       resultado = JSON.parse(

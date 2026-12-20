@@ -22,18 +22,12 @@ const ESTADO = join(CARPETA, "panoramas.json");
 const WRANGLER = join(RAIZ, "node_modules", "wrangler", "bin", "wrangler.js");
 const PRUEBA = process.argv.includes("--prueba");
 
-const { panorama, SECTOR_IDS, claveProvincia } = await import(new URL("../dist/sectores.js", import.meta.url));
+const { panorama, SECTOR_IDS, claveProvincia, PROVINCIAS } = await import(new URL("../dist/sectores.js", import.meta.url));
 const { leerArchivo } = await import(new URL("../dist/archivos.js", import.meta.url));
 const { PREFIJO_PANORAMA, CLAVE_PANORAMAS } = await import(new URL("../dist/espejo.js", import.meta.url));
 const VERSION = JSON.parse(readFileSync(join(RAIZ, "package.json"), "utf8")).version;
 const servidor = readFileSync(join(RAIZ, "src", "server.ts"), "utf8").match(/const VERSION = "([^"]+)"/)?.[1];
 if (servidor !== VERSION) throw new Error(`La versión de package.json (${VERSION}) no coincide con la de src/server.ts (${servidor}).`);
-
-const PROVINCIAS = [
-  "Buenos Aires", "Catamarca", "Chaco", "Chubut", "CABA", "Córdoba", "Corrientes", "Entre Ríos", "Formosa", "Jujuy", "La Pampa", "La Rioja",
-  "Mendoza", "Misiones", "Neuquén", "Río Negro", "Salta", "San Juan", "San Luis", "Santa Cruz", "Santa Fe", "Santiago del Estero",
-  "Tierra del Fuego", "Tucumán",
-];
 
 const log = (m) => console.log(`[${new Date().toLocaleTimeString("es-AR")}] ${m}`);
 const namespaceId = () => readFileSync(join(RAIZ, "wrangler.toml"), "utf8").match(/binding = "ESPEJO"\s*\nid = "([0-9a-f]+)"/)[1];

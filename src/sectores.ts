@@ -183,6 +183,14 @@ export function claveProvincia(nombre: string): string {
   return t;
 }
 
+/** Las 24 jurisdicciones, con el nombre que se muestra. */
+export const PROVINCIAS = [
+  "Buenos Aires", "Catamarca", "Chaco", "Chubut", "CABA", "Córdoba", "Corrientes", "Entre Ríos", "Formosa", "Jujuy", "La Pampa", "La Rioja",
+  "Mendoza", "Misiones", "Neuquén", "Río Negro", "Salta", "San Juan", "San Luis", "Santa Cruz", "Santa Fe", "Santiago del Estero",
+  "Tierra del Fuego", "Tucumán",
+];
+export const esProvincia = (nombre: string) => PROVINCIAS.some((p) => claveProvincia(p) === claveProvincia(nombre));
+
 const mismaProvincia = (a: string, b: string) => claveProvincia(a) === claveProvincia(b);
 
 /** Período "AAAA-MM" de una fila con anio y mes. */
@@ -939,6 +947,8 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
 export const SECTOR_IDS = Object.keys(PANORAMAS) as SectorId[];
 
 /** Calcula el panorama de un sector. Cada indicador falla por separado: si un archivo no responde, el resto se entrega igual. */
+export const nombreSector = (sector: SectorId) => PANORAMAS[sector].nombre;
+
 export async function panorama(sector: SectorId, leer: Leer, provincia?: string): Promise<Panorama> {
   const p = PANORAMAS[sector];
   // Cada archivo se lee una sola vez aunque lo usen varios indicadores.
