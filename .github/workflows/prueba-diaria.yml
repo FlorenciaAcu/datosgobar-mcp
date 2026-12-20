@@ -21,6 +21,7 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: npm run build # la prueba lee la lista de series clave desde dist/
       - name: Probar https://datos.florenciaux.com/mcp
         run: npm run test:prod
         env:
