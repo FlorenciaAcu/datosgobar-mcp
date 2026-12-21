@@ -6,11 +6,16 @@
 // diaria) y después de cada publicación (npm run deploy). Usa el código compilado (dist/), así que el panorama es
 // exactamente el que calcularía el conector. Solo sube lo que cambió, para cuidar el límite de escrituras gratuitas de KV.
 //
+// De dónde lee: los archivos de Energía y Economía salen de la copia diaria en KV (scripts/espejo.mjs), la misma que entrega
+// el conector, si la última corrida de la copia tiene menos de 36 horas. Así no se baja dos veces el mismo archivo de un
+// servidor inestable (el 20/12/2026 la segunda descarga de precios en surtidor falló y el sector quedó incompleto). Si no hay
+// copia al día, se lee el original. Cada lectura que falla se reintenta 2 veces más contra el original y el motivo queda anotado.
+//
 // Uso: npm run panoramas            (calcula y sube)
 //      npm run panoramas -- --prueba (calcula sin subir)
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -24,7 +29,7 @@ const PRUEBA = process.argv.includes("--prueba");
 
 const { panorama, SECTOR_IDS, claveProvincia, PROVINCIAS } = await import(new URL("../dist/sectores.js", import.meta.url));
 const { leerArchivo } = await import(new URL("../dist/archivos.js", import.meta.url));
-const { PREFIJO_PANORAMA, CLAVE_PANORAMAS } = await import(new URL("../dist/espejo.js", import.meta.url));
+const { PREFIJO_PANORAMA, CLAVE_PANORAMAS, CLAVE_ESTADO, HOSTS_CON_COPIA, usarEspejo } = await import(new URL("../dist/espejo.js", import.meta.url));
 const VERSION = JSON.parse(readFileSync(join(RAIZ, "package.json"), "utf8")).version;
 const servidor = readFileSync(join(RAIZ, "src", "server.ts"), "utf8").match(/const VERSION = "([^"]+)"/)?.[1];
 if (servidor !== VERSION) throw new Error(`La versión de package.json (${VERSION}) no coincide con la de src/server.ts (${servidor}).`);
@@ -32,10 +37,57 @@ if (servidor !== VERSION) throw new Error(`La versión de package.json (${VERSIO
 const log = (m) => console.log(`[${new Date().toLocaleTimeString("es-AR")}] ${m}`);
 const namespaceId = () => readFileSync(join(RAIZ, "wrangler.toml"), "utf8").match(/binding = "ESPEJO"\s*\nid = "([0-9a-f]+)"/)[1];
 
-// Cada archivo se baja una sola vez para todos los panoramas.
+// Copia diaria: el estado local de scripts/espejo.mjs dice qué archivos tienen copia y cuándo se bajaron; marca.txt se escribe
+// al final de cada corrida completa.
+const MARCA = join(CARPETA, "marca.txt");
+const ESTADO_ESPEJO = join(CARPETA, "estado.json");
+const MAX_EDAD_COPIA_MS = 36 * 3600 * 1000;
+const corrida = existsSync(MARCA) ? statSync(MARCA).mtimeMs : 0;
+const copiaAlDia = Date.now() - corrida < MAX_EDAD_COPIA_MS;
+const conCopia = copiaAlDia && existsSync(ESTADO_ESPEJO) ? JSON.parse(readFileSync(ESTADO_ESPEJO, "utf8")) : {};
+const primeraLinea = (err) => String(err?.stderr || err?.message || err).trim().split("\n")[0];
+
+if (copiaAlDia) {
+  usarEspejo({
+    async getWithMetadata(key) {
+      if (key === CLAVE_ESTADO) return { value: null, metadata: { descargado: new Date(corrida).toISOString() } };
+      const e = conCopia[key];
+      if (!e?.subido || e.demasiadoGrande) return { value: null, metadata: null };
+      try {
+        const { stdout } = await run(process.execPath, [WRANGLER, "kv", "key", "get", key, "--namespace-id", namespaceId(), "--remote"], { cwd: RAIZ, encoding: "buffer", maxBuffer: 64 * 1024 * 1024 });
+        return { value: new Blob([stdout]).stream(), metadata: { descargado: e.subido } };
+      } catch (err) {
+        log(`Sin copia de ${key} (${primeraLinea(err)}): se lee el original.`);
+        return { value: null, metadata: null };
+      }
+    },
+    async get() {
+      return null;
+    },
+  });
+} else {
+  log(`La copia diaria tiene más de 36 horas (${corrida ? new Date(corrida).toISOString() : "nunca corrió"}): se leen los originales.`);
+}
+
+/** Primero la copia (si hay y está al día); si falla, el original, hasta 3 intentos en total, con el motivo de cada falla. */
+async function leerConReintentos(url) {
+  let copia = copiaAlDia && HOSTS_CON_COPIA.test(new URL(url).hostname);
+  for (let intento = 1; ; intento++) {
+    try {
+      return await leerArchivo({ url, filas: 300_000, contar: false, maxBytes: 20e6, timeoutMs: 120_000, remoto: copia });
+    } catch (err) {
+      log(`Falló la lectura ${intento} de 3 (${copia ? "copia" : "original"}) de ${url}: ${primeraLinea(err)}`);
+      if (intento >= 3) throw err;
+      copia = false;
+      await new Promise((r) => setTimeout(r, 5000 * intento));
+    }
+  }
+}
+
+// Cada archivo se lee una sola vez para todos los panoramas.
 const leidos = new Map();
 const leer = (url) => {
-  if (!leidos.has(url)) leidos.set(url, leerArchivo({ url, filas: 300_000, contar: false, maxBytes: 20e6, timeoutMs: 120_000, remoto: false }));
+  if (!leidos.has(url)) leidos.set(url, leerConReintentos(url));
   return leidos.get(url);
 };
 
@@ -49,7 +101,7 @@ for (const sector of SECTOR_IDS) {
   const nacional = await panorama(sector, leer);
   // Si falta algún indicador del total del país, algo falló al leer: no se guarda el sector y el conector lo calcula en vivo.
   if (nacional.no_disponibles.length) {
-    incompletos.push(`${sector}: ${nacional.no_disponibles.map((n) => n.indicador).join(", ")}`);
+    incompletos.push(`${sector}: ${nacional.no_disponibles.map((n) => `${n.indicador} (${n.motivo})`).join(", ")}`);
     continue;
   }
   completos++;
