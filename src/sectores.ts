@@ -386,7 +386,8 @@ function proveedoresRegistrados(sector: string): Calculo {
   };
 }
 
-function serviciosEnLaZona(clientes: { apoyo: number; extraccion: number[]; nombreApoyo: string; nombreExtraccion: string }): Calculo {
+/** `apoyo`: los códigos de actividad (CLAE de seis dígitos) de los clientes posibles; `extraccion`: los de dos dígitos de la industria misma. */
+function serviciosEnLaZona(clientes: { apoyo: number[]; extraccion: number[]; nombreApoyo: string; nombreExtraccion: string }): Calculo {
   return async (leer, provincia) => {
     const f = F.establecimientos;
     const l = await leer(f.url);
@@ -408,7 +409,7 @@ function serviciosEnLaZona(clientes: { apoyo: number; extraccion: number[]; nomb
       if (!zonas.has(nombre)) zonas.set(nombre, { servicios: vacia(), extraccion: vacia(), rubros: RUBROS.map(vacia) });
       const z = zonas.get(nombre)!;
       const sumar = (c: Cuenta[]) => c.forEach((k) => ((k.establecimientos += est), (k.empleo += emp)));
-      if (clae6 === clientes.apoyo) sumar([z.servicios, total.servicios]);
+      if (clientes.apoyo.includes(clae6)) sumar([z.servicios, total.servicios]);
       if (clientes.extraccion.includes(clae2)) sumar([z.extraccion, total.extraccion]);
       RUBROS.forEach((r, i) => r.clae2.includes(clae2) && sumar([z.rubros[i], total.rubros[i]]));
     }
@@ -548,7 +549,7 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
       },
       {
         indicador: "Servicios a la industria en la zona",
-        calcular: serviciosEnLaZona({ apoyo: 91000, extraccion: [6], nombreApoyo: "Servicios de apoyo al petróleo y el gas", nombreExtraccion: "Operadoras petroleras" }),
+        calcular: serviciosEnLaZona({ apoyo: [91000], extraccion: [6], nombreApoyo: "Servicios de apoyo al petróleo y el gas", nombreExtraccion: "Operadoras petroleras" }),
       },
       { indicador: "Proveedores registrados", calcular: proveedoresRegistrados("Petróleo y Gas") },
       {
@@ -698,6 +699,11 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
     nombre: "Combustibles",
     calculos: [
       {
+        indicador: "Servicios a la industria en la zona",
+        // Venta al por menor de combustible (estaciones de servicio); la industria misma, las refinerías (CLAE 19).
+        calcular: serviciosEnLaZona({ apoyo: [473000], extraccion: [19], nombreApoyo: "Estaciones de servicio", nombreExtraccion: "Refinerías" }),
+      },
+      {
         indicador: "Precios en surtidor",
         async calcular(leer, provincia) {
           const l = await leer(F.surtidor.url);
@@ -735,7 +741,7 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
     calculos: [
       {
         indicador: "Servicios a la industria en la zona",
-        calcular: serviciosEnLaZona({ apoyo: 99000, extraccion: [7, 8], nombreApoyo: "Servicios de apoyo a la minería", nombreExtraccion: "Mineras y canteras" }),
+        calcular: serviciosEnLaZona({ apoyo: [99000], extraccion: [7, 8], nombreApoyo: "Servicios de apoyo a la minería", nombreExtraccion: "Mineras y canteras" }),
       },
       { indicador: "Proveedores registrados", calcular: proveedoresRegistrados("Minería") },
       {
@@ -948,6 +954,16 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
   electricidad: {
     nombre: "Electricidad y renovables",
     calculos: [
+      {
+        indicador: "Servicios a la industria en la zona",
+        // Generación, transporte y distribución de electricidad (CLAE 351…); sin la distribución de gas ni el vapor del mismo grupo 35.
+        calcular: serviciosEnLaZona({
+          apoyo: [351110, 351120, 351130, 351190, 351201, 351310, 351320],
+          extraccion: [],
+          nombreApoyo: "Empresas eléctricas",
+          nombreExtraccion: "Empresas eléctricas",
+        }),
+      },
       {
         indicador: "Potencia instalada",
         async calcular(leer, provincia) {
