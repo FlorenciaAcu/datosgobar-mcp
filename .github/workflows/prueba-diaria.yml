@@ -24,7 +24,7 @@ jobs:
       - run: npm run build # la prueba lee la lista de series clave desde dist/
       - name: Probar https://datos.florenciaux.com/mcp
         # Si falla, espera 10 minutos y prueba otra vez: una caída corta de un portal no manda mail.
-        run: npm run test:prod || (echo "Falló: se reintenta en 10 minutos" && sleep 600 && npm run test:prod)
+        run: npm run test:prod || (echo "Falló, se reintenta en 10 minutos" && sleep 600 && npm run test:prod)
         env:
           FUERA_DE_ARGENTINA: "1" # GitHub corre en EE. UU.: datos.gob.ar responde con su catálogo anterior
           TOLERAR_EXTERNAS: "1" # un portal del Estado caído queda como aviso, no como falla del conector
