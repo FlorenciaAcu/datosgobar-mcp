@@ -11,7 +11,7 @@ import { panoramaGuardado } from "./espejo.js";
 import { catalogoIndec, consultarIndec, describirIndec, CITA_INDEC } from "./indec.js";
 
 /** Versión del conector: se informa al cliente y separa el caché entre publicaciones. */
-const VERSION = "0.6.1";
+const VERSION = "0.6.2";
 
 const CKAN = "https://datos.gob.ar/api/3/action";
 const SERIES = "https://apis.datos.gob.ar/series/api";
@@ -202,7 +202,9 @@ server.registerTool(
     ]
       .filter(Boolean)
       .join(" AND ");
-    const r = await fetchJson(
+    // Los datasets destacados y las fuentes provinciales son una lista propia: si el buscador del portal falla, se ofrecen igual.
+    const sectores = pagina === 1 && !tema && !organismo ? sectoresDeConsulta(consulta) : [];
+    const pedido = fetchJson(
       buildUrl(`${CKAN}/package_search`, {
         q: consulta,
         fq,
@@ -215,8 +217,15 @@ server.registerTool(
       1,
       CACHE_CATALOGO,
     );
+    let r: any;
+    let fallaPortal: string | undefined;
+    try {
+      r = await pedido;
+    } catch (e) {
+      if (!sectores.length) throw e;
+      fallaPortal = e instanceof Error ? e.message : String(e);
+    }
     // Para las industrias estratégicas, los datasets que más sirven para decidir van primero, aunque el buscador del portal no los rankee arriba.
-    const sectores = pagina === 1 && !tema && !organismo ? sectoresDeConsulta(consulta) : [];
     const destacados = sectores.flatMap((s) =>
       s.datasets.map((d) => ({ id: d.id, sector: s.nombre, para_que: d.para_que, ficha_dataset: `${PORTAL}/${d.id}` })),
     );
@@ -230,9 +239,12 @@ server.registerTool(
         }),
         sugerencia: `Para un resumen con cifras: panorama_sector con sector ${sectores.map((s) => `'${s.id}'`).join(" o ")}.`,
       }),
-      total: r.result.count,
+      ...(fallaPortal && {
+        aviso_buscador: `El buscador de datos.gob.ar no respondió (${fallaPortal.split(":")[0]}). Abajo van solo los datasets destacados y las fuentes provinciales de la industria; para el resto, probá de nuevo en un momento.`,
+      }),
+      total: r?.result.count ?? 0,
       pagina,
-      resultados: (r.result.results as any[]).map((p) => ({
+      resultados: ((r?.result.results ?? []) as any[]).map((p) => ({
         id: p.name,
         titulo: p.title,
         organismo: p.organization?.title,
