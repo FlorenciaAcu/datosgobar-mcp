@@ -32,6 +32,15 @@ console.log(`Protocolo: ${client.getProtocolEra?.() === "modern" ? "2026-07-28" 
 console.log("Transporte:", remoteUrl ? `HTTP ${remoteUrl}` : "stdio", fueraDeArgentina ? "(modo fuera de Argentina)" : "");
 
 let failures = 0;
+// En la prueba diaria (TOLERAR_EXTERNAS=1), si un portal del Estado se cae (5xx, sin respuesta, tiempo de espera), eso no
+// es una falla del conector: se cuenta aparte, queda como aviso en GitHub y no manda el mail de «Run failed». Las
+// comprobaciones de esa herramienta (las que empiezan con su nombre) y las que siguen a esa respuesta, hasta la próxima
+// que funcione, tampoco se pueden evaluar y se cuentan igual.
+const tolerarExternas = process.env.TOLERAR_EXTERNAS === "1";
+const CAIDA_EXTERNA = /respondió 5\d\d|no respondió|tiempo de espera|tardó demasiado|fetch failed|ECONNREFUSED|ECONNRESET/i;
+let externas = 0;
+let sinEvaluar = false;
+const herramientasCaidas = new Set();
 const short = (s, n = 700) => (s.length > n ? s.slice(0, n) + " …" : s);
 // Textos extra de la última respuesta (por ejemplo, el aviso de catálogo fuera de Argentina).
 let ultimosAvisos = "";
@@ -49,6 +58,16 @@ async function call(name, args, { expectError = false, lentoTolerable = false } 
     console.log(`\nAVISO ${name} ${JSON.stringify(args)} (${Date.now() - t0} ms): el catálogo anterior no respondió a tiempo\n${short(text)}`);
     return undefined;
   }
+  if (!passed && !expectError && tolerarExternas && CAIDA_EXTERNA.test(text)) {
+    externas++;
+    sinEvaluar = true;
+    herramientasCaidas.add(name);
+    console.log(`\nEXTERNA ${name} ${JSON.stringify(args)} (${Date.now() - t0} ms): un portal del Estado no respondió\n${short(text)}`);
+    return undefined;
+  }
+  if (passed && !expectError) sinEvaluar = false;
+  // Un error esperado que en realidad es la caída del portal: lo que se compruebe de esa respuesta queda sin evaluar.
+  if (expectError && tolerarExternas && res.isError && CAIDA_EXTERNA.test(text)) herramientasCaidas.add(name);
   if (!passed) failures++;
   console.log(`\n${passed ? "OK  " : "FAIL"} ${name} ${JSON.stringify(args)} (${Date.now() - t0} ms)\n${short(text)}`);
   if (res.isError) return expectError ? text : null;
@@ -63,6 +82,11 @@ async function call(name, args, { expectError = false, lentoTolerable = false } 
 
 // Comprobación con nombre: suma una falla y dice qué esperaba.
 function check(cond, desc) {
+  if (!cond && (sinEvaluar || [...herramientasCaidas].some((h) => desc.startsWith(h)))) {
+    externas++;
+    console.log(`  sin evaluar (portal caído): ${desc}`);
+    return;
+  }
   if (!cond) failures++;
   console.log(`  ${cond ? "ok  " : "FAIL"} ${desc}`);
 }
@@ -541,7 +565,7 @@ if (remoteUrl) {
     const serie = await call("obtener_series", { ids: ["148.3_INIVELNAL_DICI_M_26"], ultimos: 1 });
     const mesSerie = String(serie?.datos_hasta ?? "").slice(0, 7).replace("-", "");
     check(fila && mesSerie && fila.periodo >= mesSerie, `datos_indec: el IPC del INDEC llega al menos al mismo mes que Series de Tiempo (${fila?.periodo} y ${mesSerie})`);
-    check(!JSON.stringify(ipc).includes("Bearer") && /api\.indec\.gob\.ar/.test(ipc?.consulta ?? ""), "datos_indec: devuelve el link de la consulta sin el token");
+    check(!String(JSON.stringify(ipc ?? null)).includes("Bearer") && /api\.indec\.gob\.ar/.test(ipc?.consulta ?? ""), "datos_indec: devuelve el link de la consulta sin el token");
     const mala = await call("datos_indec", { tabla: "ipc_nacional", filtros: [{ columna: "provincia", operador: "igual", valor: "x" }] }, { expectError: true });
     check(/provincia/.test(mala ?? "") && /Columnas de ipc_nacional/.test(mala ?? ""), "datos_indec: una columna inexistente explica cuáles hay");
     const vacia = await call("datos_indec", { tabla: "ipc_nacional", filtros: [{ columna: "region", operador: "igual", valor: "Narnia" }] });
@@ -554,4 +578,9 @@ if (remoteUrl) {
 
 await client.close();
 console.log(`\n${failures ? `${failures} prueba(s) fallaron` : "Todas las pruebas pasaron"}`);
+if (externas) {
+  console.log(`${externas} comprobación(es) no se pudieron hacer porque un portal del Estado no respondió (no es una falla del conector).`);
+  // En GitHub Actions queda como aviso amarillo en la corrida, sin mandar mail.
+  if (process.env.GITHUB_ACTIONS) console.log(`::warning::${externas} comprobación(es) sin hacer: un portal del Estado no respondió. El conector no falló.`);
+}
 process.exit(failures ? 1 : 0);
