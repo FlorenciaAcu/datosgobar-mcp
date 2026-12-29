@@ -89,7 +89,8 @@ if (fueraDeArgentina) {
 }
 
 const busq = await call("buscar_datasets", { consulta: "precios surtidor", limite: 3 }, { lentoTolerable: true });
-if (fueraDeArgentina) { if (busq !== undefined) check(busq?.resultados?.length > 0, "buscar_datasets: 'precios surtidor' trae resultados"); }
+// Si el buscador del portal falla, el conector responde igual con los destacados y un aviso: esa caída del portal se tolera.
+if (fueraDeArgentina) { if (busq !== undefined) check(busq?.resultados?.length > 0 || (busq?.aviso_buscador && busq?.destacados_del_sector?.length > 0), "buscar_datasets: 'precios surtidor' trae resultados (o, si el buscador del portal falla, los destacados con aviso)"); }
 else check(busq?.resultados?.[0]?.id === "precios-en-surtidor", "buscar_datasets: 'precios surtidor' trae primero el dataset precios-en-surtidor");
 
 // CSV de prueba: precios en surtidor desde Argentina en local. Los servidores de Energía no aceptan conexiones desde la nube,
