@@ -41,6 +41,20 @@ export const CLAVE_ESTADO = "__ultima_corrida";
 
 /** Devuelve la copia de una URL como Response (ya descomprimida) o null si no hay copia. Encabezados x-copia-descargada (cuándo se bajó este contenido) y x-copia-verificada (última vez que se comparó con el original). */
 export async function leerCopia(url: string): Promise<Response | null> {
+  const copia = await copiaComprimida(url);
+  if (!copia) return null;
+  const cuerpo = copia.cuerpo.pipeThrough(new DecompressionStream("gzip"));
+  return new Response(cuerpo, {
+    headers: {
+      "content-type": copia.ct ?? "application/octet-stream",
+      "x-copia-descargada": copia.descargada,
+      ...(copia.verificada ? { "x-copia-verificada": copia.verificada } : {}),
+    },
+  });
+}
+
+/** La copia tal como está guardada (comprimida con gzip), para reenviarla sin gastar CPU en descomprimirla. */
+export async function copiaComprimida(url: string): Promise<{ cuerpo: ReadableStream; ct?: string; descargada: string; verificada?: string } | null> {
   if (!kv) return null;
   const [{ value, metadata }, corrida] = await Promise.all([
     kv.getWithMetadata<MetaEspejo>(url, { type: "stream" }),
@@ -48,14 +62,7 @@ export async function leerCopia(url: string): Promise<Response | null> {
   ]);
   await corrida.value?.cancel();
   if (!value || !metadata) return null;
-  const cuerpo = value.pipeThrough(new DecompressionStream("gzip"));
-  return new Response(cuerpo, {
-    headers: {
-      "content-type": metadata.ct ?? "application/octet-stream",
-      "x-copia-descargada": metadata.descargado,
-      ...(corrida.metadata ? { "x-copia-verificada": corrida.metadata.descargado } : {}),
-    },
-  });
+  return { cuerpo: value, ct: metadata.ct, descargada: metadata.descargado, verificada: corrida.metadata?.descargado };
 }
 
 /** Panoramas ya calculados por scripts/panoramas.mjs (una vez por día, desde Argentina). Clave: __panorama|sector|provincia. */

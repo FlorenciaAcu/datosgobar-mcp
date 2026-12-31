@@ -55,6 +55,9 @@ const F = {
 /** Todas las fuentes de los panoramas: la prueba diaria verifica que cada una se pueda leer en producción. */
 export const FUENTES_SECTORES: Fuente[] = Object.values(F);
 
+/** Archivos que el tablero de industrias lee completos (/api/copia), por el nombre de su dataset. Lista cerrada a propósito. */
+export const COPIAS_PUBLICAS: Record<string, string> = Object.fromEntries([F.surtidor, F.centrales, F.renovables].map((f) => [f.dataset, f.url]));
+
 // ---------- Datasets clave por sector (para buscar_datasets) ----------
 
 interface Sector {
