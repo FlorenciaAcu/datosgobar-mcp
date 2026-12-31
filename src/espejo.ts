@@ -88,3 +88,8 @@ export async function panoramaGuardado(sector: string, provincia: string, versio
   if (Date.now() - Date.parse(marca.calculado) > MAX_EDAD_PANORAMA_MS) return null;
   return { ...(valor as object), calculado: marca.calculado };
 }
+
+/** Un valor JSON de KV, o null si no hay copias (versión local), si la clave no existe o si KV falla. */
+export async function leerJson(clave: string): Promise<unknown | null> {
+  return kv ? kv.get(clave, { type: "json" }).catch(() => null) : null;
+}

@@ -7,7 +7,8 @@ import { fold } from "./csv.js";
 import { ICONO_BASE } from "./icono.js";
 import { conCache } from "./cache.js";
 import { claveProvincia, esProvincia, nombreSector, panorama, PROVINCIAS, SECTOR_IDS, sectoresDeConsulta, type Panorama, type SectorId } from "./sectores.js";
-import { panoramaGuardado } from "./espejo.js";
+import { hayEspejo, panoramaGuardado } from "./espejo.js";
+import { copiaCatalogo, type CopiaCatalogo } from "./catalogo.js";
 import { catalogoIndec, consultarIndec, describirIndec, CITA_INDEC } from "./indec.js";
 
 /** Versión del conector: se informa al cliente y separa el caché entre publicaciones. */
@@ -31,12 +32,23 @@ const fail = (err: unknown) => ({
   content: [{ type: "text" as const, text: err instanceof Error ? err.message : String(err) }],
 });
 
+/** Una respuesta con su propio aviso, que reemplaza al de la herramienta. */
+class ConAviso {
+  constructor(readonly datos: unknown, readonly aviso: string) {}
+}
+
 /** Envuelve cada handler para que los errores lleguen al modelo como texto legible, no como excepción.
- *  Con `aviso`, se agrega como un texto aparte a la respuesta (y al error). `formato` arma el texto de la respuesta. */
+ *  Con `aviso`, se agrega como un texto aparte a la respuesta (y al error), salvo que la respuesta traiga el suyo (ConAviso).
+ *  `formato` arma el texto de la respuesta. */
 function safe<A>(fn: (args: A) => Promise<unknown>, aviso?: string, formato = ok) {
   return async (args: A) => {
-    const res: { isError?: boolean; content: { type: "text"; text: string }[] } = await fn(args).then(formato, fail);
-    if (aviso) res.content.push({ type: "text", text: aviso });
+    let avisar = aviso;
+    const res: { isError?: boolean; content: { type: "text"; text: string }[] } = await fn(args).then((r) => {
+      if (!(r instanceof ConAviso)) return formato(r);
+      avisar = r.aviso;
+      return formato(r.datos);
+    }, fail);
+    if (avisar) res.content.push({ type: "text", text: avisar });
     return res;
   };
 }
@@ -46,6 +58,10 @@ function safe<A>(fn: (args: A) => Promise<unknown>, aviso?: string, formato = ok
  *  lento y con un catálogo distinto (verificado el 19/12/2026). Las APIs de series y Georef no tienen esta diferencia. */
 const AVISO_FUERA_DE_ARGENTINA =
   "Aviso: esta consulta llega desde fuera de Argentina (por ejemplo, desde los servidores de un asistente web) y datos.gob.ar responde a esas consultas con la versión anterior de su portal. El catálogo puede estar desactualizado y tardar más. Las series de tiempo y Georef no se ven afectadas. Si el dato es importante, conviene confirmarlo en https://datos.gob.ar o usar el conector desde una app que corra en una computadora en Argentina (Claude Code, Codex o Cursor).";
+
+/** Lo mismo, para las instrucciones, cuando el conector tiene su copia del catálogo (src/catalogo.ts). */
+const AVISO_COPIA_CATALOGO =
+  "Aviso: esta consulta llega desde fuera de Argentina y datos.gob.ar no responde bien a esas consultas. Por eso la búsqueda y el detalle de datasets salen de una copia diaria del catálogo que guarda el conector; cada respuesta dice de qué fecha es. Las series de tiempo y Georef no se ven afectadas.";
 
 const READ_ONLY = { readOnlyHint: true, openWorldHint: true } as const;
 
@@ -111,13 +127,44 @@ const CACHE_CATALOGO = { segundos: 3600, grupo: fueraDeArgentina ? "fuera-de-ar"
 const CACHE_SERIES = { segundos: 3 * 3600 };
 const CACHE_GEOREF = { segundos: 24 * 3600 };
 
+/** Consulta el catálogo en vivo o en la copia diaria (src/catalogo.ts). Desde fuera de Argentina va directo a la copia: ahí el
+ *  portal responde con error o con su catálogo anterior. Desde Argentina, la copia se usa solo si el portal está caído.
+ *  Un dataset que no existe o un pedido mal armado (404, 400, 409) no es una caída: se informa tal cual. Sin copia, todo es en vivo. */
+async function delCatalogo<T>(
+  accion: string,
+  params: Record<string, string | number | boolean | undefined>,
+  enCopia: (c: CopiaCatalogo) => T | Promise<T>,
+  { timeoutMs = 30_000, reintentos = 1, cache = CACHE_CATALOGO } = {},
+): Promise<{ r: T; aviso?: string }> {
+  const deCopia = async (c: CopiaCatalogo) => ({ r: await enCopia(c), aviso: c.aviso });
+  if (fueraDeArgentina) {
+    const copia = await copiaCatalogo();
+    if (copia) return deCopia(copia);
+  }
+  try {
+    // Con copia de respaldo no conviene esperar un minuto a un portal que no contesta: los asistentes cortan antes.
+    const [espera, intentos] = hayEspejo() ? [Math.min(timeoutMs, 15_000), 0] : [timeoutMs, reintentos];
+    return { r: (await fetchJson(buildUrl(`${CKAN}/${accion}`, params), espera, intentos, cache)).result };
+  } catch (e) {
+    if (e instanceof Error && /^Error (400|404|409)/.test(e.message)) throw e;
+    const copia = await copiaCatalogo();
+    if (!copia) throw e;
+    return deCopia(copia);
+  }
+}
+const conAviso = (datos: unknown, aviso?: string) => (aviso ? new ConAviso(datos, aviso) : datos);
+
 /** Ficha en datos.gob.ar del dataset con exactamente ese título, o undefined si no aparece (nunca se arma a ciegas). */
 async function fichaPorTitulo(titulo: string | undefined): Promise<string | undefined> {
   if (!titulo) return undefined;
   try {
     const q = titulo.replace(/[":()[\]{}^~*?\\/!+-]/g, " ");
-    const r = await fetchJson(buildUrl(`${CKAN}/package_search`, { q, rows: 10 }), 10_000, 0, { segundos: 24 * 3600, grupo: CACHE_CATALOGO.grupo });
-    const p = (r.result?.results as any[] | undefined)?.find((x) => fold(x.title ?? "") === fold(titulo));
+    const { r } = await delCatalogo<any>("package_search", { q, rows: 10 }, (c) => c.buscar({ consulta: q, cantidad: 10 }), {
+      timeoutMs: 10_000,
+      reintentos: 0,
+      cache: { segundos: 24 * 3600, grupo: CACHE_CATALOGO.grupo },
+    });
+    const p = (r?.results as any[] | undefined)?.find((x) => fold(x.title ?? "") === fold(titulo));
     return p ? `${PORTAL}/${p.name}` : undefined;
   } catch {
     return undefined;
@@ -152,7 +199,7 @@ const server = new McpServer(
       "Para comparar montos en pesos de fechas distintas (salarios, precios, facturación), usar ajustar_por_inflacion: con la inflación argentina, comparar pesos corrientes lleva a conclusiones falsas.",
       "Si una respuesta trae aviso_antiguedad, decir de qué fecha es el dato.",
       "Visualización: si el resultado es una evolución en el tiempo o una comparación entre categorías y la app permite gráficos, armar uno. Línea para el tiempo, barras para categorías (eje desde cero); sin tortas de muchas partes ni 3D. Mostrar el período pedido completo. En el gráfico o debajo: unidades, fuente con link y fecha de los datos; avisar cortes, cambios de metodología o períodos incompletos. Agregar una o dos líneas de lectura simple, sin conclusiones que los datos no sostengan. Para un dato puntual, alcanza con el número y la fuente.",
-      ...(fueraDeArgentina ? [AVISO_FUERA_DE_ARGENTINA + " Si una respuesta usa el catálogo, mencionarlo al usuario."] : []),
+      ...(fueraDeArgentina ? [(hayEspejo() ? AVISO_COPIA_CATALOGO : AVISO_FUERA_DE_ARGENTINA) + " Si una respuesta usa el catálogo, mencionarlo al usuario."] : []),
     ].join("\n"),
   },
 );
@@ -170,10 +217,11 @@ server.registerTool(
   },
   safe(async ({ tipo }) => {
     const action = tipo === "temas" ? "group_list" : "organization_list";
-    const r = await fetchJson(buildUrl(`${CKAN}/${action}`, { all_fields: true, limit: 1000 }), 30_000, 1, CACHE_CATALOGO);
-    return (r.result as any[])
+    const { r, aviso } = await delCatalogo<any[]>(action, { all_fields: true, limit: 1000 }, (c) => c.listar(tipo));
+    const lista = r
       .map((g) => ({ nombre: g.name, titulo: g.display_name ?? g.title, datasets: g.package_count }))
       .sort((a, b) => (b.datasets ?? 0) - (a.datasets ?? 0));
+    return conAviso(lista, aviso);
   }, avisoCatalogo),
 );
 
@@ -206,23 +254,23 @@ server.registerTool(
       .join(" AND ");
     // Los datasets destacados y las fuentes provinciales son una lista propia: si el buscador del portal falla, se ofrecen igual.
     const sectores = pagina === 1 && !tema && !organismo ? sectoresDeConsulta(consulta) : [];
-    const pedido = fetchJson(
-      buildUrl(`${CKAN}/package_search`, {
+    const pedido = delCatalogo<any>(
+      "package_search",
+      {
         q: consulta,
         fq,
         rows: limite,
         start: (pagina - 1) * limite,
         sort:
           orden === "recientes" ? "metadata_modified desc" : orden === "creados" ? "metadata_created desc" : "score desc, metadata_modified desc",
-      }),
-      30_000,
-      1,
-      CACHE_CATALOGO,
+      },
+      (c) => c.buscar({ consulta, tema, organismo, formato, orden, desde: (pagina - 1) * limite, cantidad: limite }),
     );
     let r: any;
+    let aviso: string | undefined;
     let fallaPortal: string | undefined;
     try {
-      r = await pedido;
+      ({ r, aviso } = await pedido);
     } catch (e) {
       if (!sectores.length) throw e;
       fallaPortal = e instanceof Error ? e.message : String(e);
@@ -232,7 +280,7 @@ server.registerTool(
       s.datasets.map((d) => ({ id: d.id, sector: s.nombre, para_que: d.para_que, ficha_dataset: `${PORTAL}/${d.id}` })),
     );
     const provinciales = sectores.flatMap((s) => (s.provinciales ?? []).map((p) => ({ sector: s.nombre, ...p })));
-    return {
+    return conAviso({
       ...(destacados.length && {
         destacados_del_sector: destacados,
         ...(provinciales.length && {
@@ -244,9 +292,9 @@ server.registerTool(
       ...(fallaPortal && {
         aviso_buscador: `El buscador de datos.gob.ar no respondió (${fallaPortal.split(":")[0]}). Abajo van solo los datasets destacados y las fuentes provinciales de la industria; para el resto, probá de nuevo en un momento.`,
       }),
-      total: r?.result.count ?? 0,
+      total: r?.count ?? 0,
       pagina,
-      resultados: ((r?.result.results ?? []) as any[]).map((p) => ({
+      resultados: ((r?.results ?? []) as any[]).map((p) => ({
         id: p.name,
         titulo: p.title,
         organismo: p.organization?.title,
@@ -258,7 +306,7 @@ server.registerTool(
         creado: p.metadata_created?.slice(0, 10),
         ficha_dataset: `${PORTAL}/${p.name}`,
       })),
-    };
+    }, aviso);
   }, avisoCatalogo),
 );
 
@@ -349,22 +397,23 @@ server.registerTool(
     annotations: READ_ONLY,
   },
   safe(async ({ id }) => {
-    const r = await fetchJson(buildUrl(`${CKAN}/package_show`, { id }), 30_000, 1, CACHE_CATALOGO).catch((e) => {
+    const { r: p, aviso } = await delCatalogo<any>("package_show", { id }, (c) => c.dataset(id)).catch((e) => {
+      // Solo un 404 quiere decir que no existe: si el portal está caído, decir "no lo encontré" manda a buscar otro dataset.
+      if (!/^Error 404/.test(e.message)) throw e;
       throw new Error(`No encontré el dataset '${id}'. Usá buscar_datasets para obtener el id exacto. (${e.message})`);
     });
-    const p = r.result;
     const extras = Object.fromEntries((p.extras ?? []).map((e: any) => [e.key, e.value]));
-    return {
+    return conAviso({
       id: p.name,
       titulo: p.title,
       descripcion: trunc(p.notes, 1500),
       organismo: p.organization?.title,
-      fuente: p.source ?? extras.source,
+      fuente: p.source ?? extras.source ?? (p.dataset_source || undefined),
       temas: (p.groups ?? []).map((g: any) => g.display_name),
       licencia: p.license_title,
-      periodicidad: p.accrualPeriodicity ?? extras.accrualPeriodicity,
-      cobertura_temporal: p.temporal ?? extras.temporal,
-      emitido: p.issued ?? extras.issued,
+      periodicidad: p.accrualPeriodicity ?? extras.accrualPeriodicity ?? (p.dataset_accrualPeriodicity || undefined),
+      cobertura_temporal: p.temporal ?? extras.temporal ?? ([p.temporal_start, p.temporal_end].filter(Boolean).join("/") || undefined),
+      emitido: p.issued ?? extras.issued ?? (p.dataset_issued || undefined),
       metadata_modificada: p.metadata_modified?.slice(0, 10),
       ficha_dataset: `${PORTAL}/${p.name}`,
       recursos: (p.resources ?? []).map((x: any) => ({
@@ -376,7 +425,7 @@ server.registerTool(
         modificado: (x.last_modified ?? x.modified ?? x.created ?? "").slice(0, 10) || undefined,
         tamano_bytes: x.size ?? undefined,
       })),
-    };
+    }, aviso);
   }, avisoCatalogo),
 );
 
@@ -449,8 +498,7 @@ server.registerTool(
     let formato: string | undefined;
     let meta: Record<string, unknown> = {};
     if (recurso_id) {
-      const r = await fetchJson(buildUrl(`${CKAN}/resource_show`, { id: recurso_id }), 30_000, 1, CACHE_CATALOGO);
-      const res = r.result;
+      const { r: res } = await delCatalogo<any>("resource_show", { id: recurso_id }, (c) => c.recurso(recurso_id));
       const fmt: string = (res.format || "").toUpperCase();
       formato = fmt;
       if (["PDF", "JSON", "XML", "SHP", "KML", "GEOJSON", "API"].includes(fmt)) {

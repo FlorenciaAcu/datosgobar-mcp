@@ -37,6 +37,9 @@ let failures = 0;
 // comprobaciones de esa herramienta (las que empiezan con su nombre) y las que siguen a esa respuesta, hasta la próxima
 // que funcione, tampoco se pueden evaluar y se cuentan igual.
 const tolerarExternas = process.env.TOLERAR_EXTERNAS === "1";
+// La versión publicada tiene su copia del catálogo (src/catalogo.ts): si estas herramientas fallan, la búsqueda está caída para
+// quien usa el conector, aunque la causa sea datos.gob.ar. Nunca se tolera (del 29 al 31/12/2026 falló sin que nadie se enterara).
+const CON_COPIA = new Set(remoteUrl ? ["listar_catalogo", "buscar_datasets", "ver_dataset"] : []);
 const CAIDA_EXTERNA = /respondió 5\d\d|no respondió|tiempo de espera|tardó demasiado|fetch failed|ECONNREFUSED|ECONNRESET/i;
 let externas = 0;
 let sinEvaluar = false;
@@ -57,11 +60,11 @@ async function call(name, args, { expectError = false, lentoTolerable = false } 
   ultimoTexto = text;
   ultimosAvisos = (res.content ?? []).slice(1).map((c) => c.text ?? "").join("\n");
   const passed = expectError ? res.isError === true : !res.isError;
-  if (!passed && lentoTolerable && fueraDeArgentina && /tiempo de espera|respondió 5\d\d/i.test(text)) {
+  if (!passed && lentoTolerable && fueraDeArgentina && !CON_COPIA.has(name) && /tiempo de espera|respondió 5\d\d/i.test(text)) {
     console.log(`\nAVISO ${name} ${JSON.stringify(args)} (${Date.now() - t0} ms): el catálogo anterior no respondió a tiempo\n${short(text)}`);
     return undefined;
   }
-  if (!passed && !expectError && tolerarExternas && CAIDA_EXTERNA.test(text)) {
+  if (!passed && !expectError && tolerarExternas && !CON_COPIA.has(name) && CAIDA_EXTERNA.test(text)) {
     externas++;
     sinEvaluar = true;
     herramientasCaidas.add(name);
@@ -70,7 +73,7 @@ async function call(name, args, { expectError = false, lentoTolerable = false } 
   }
   if (passed && !expectError) sinEvaluar = false;
   // Un error esperado que en realidad es la caída del portal: lo que se compruebe de esa respuesta queda sin evaluar.
-  if (expectError && tolerarExternas && res.isError && CAIDA_EXTERNA.test(text)) herramientasCaidas.add(name);
+  if (expectError && tolerarExternas && !CON_COPIA.has(name) && res.isError && CAIDA_EXTERNA.test(text)) herramientasCaidas.add(name);
   if (!passed) failures++;
   console.log(`\n${passed ? "OK  " : "FAIL"} ${name} ${JSON.stringify(args)} (${Date.now() - t0} ms)\n${short(text)}`);
   if (res.isError) return expectError ? text : null;
@@ -106,19 +109,27 @@ console.log("Herramientas:", tools.map((t) => t.name).join(", "));
 
 await call("listar_catalogo", { tipo: "temas" }, { lentoTolerable: true });
 const temas = await call("listar_catalogo", { tipo: "temas" }, { lentoTolerable: true });
-if (fueraDeArgentina) {
-  if (temas !== undefined) check(temas?.length > 0, "listar_catalogo: devuelve temas");
-  if (remoteUrl && temas !== undefined) check(/fuera de Argentina/.test(ultimosAvisos), "listar_catalogo: avisa que la consulta llega desde fuera de Argentina");
-} else if (!temas?.some((t) => t.nombre === "energia")) {
-  // Desde Argentina tiene que llegar el catálogo actual; el anterior usa slugs como "econ" o "ener".
-  failures++;
-  console.log("FAIL catálogo desactualizado (no aparece el tema 'energia')");
+// El catálogo actual llega desde Argentina y, en la versión publicada, desde cualquier país (por la copia). Solo la versión local
+// fuera de Argentina depende del portal anterior, que usa slugs como "econ" o "ener".
+const catalogoActual = !fueraDeArgentina || Boolean(remoteUrl);
+if (catalogoActual) check(temas?.some((t) => t.nombre === "energia"), "listar_catalogo: trae el catálogo actual (aparece el tema 'energia')");
+else if (temas !== undefined) check(temas?.length > 0, "listar_catalogo: devuelve temas");
+if (fueraDeArgentina && remoteUrl) {
+  // Si la copia diaria del catálogo se corta, la búsqueda envejece en silencio: esta comprobación avisa. Son 3 días, como en las
+  // copias de Energía, porque la tarea no corre si la computadora está apagada (un fin de semana, por ejemplo).
+  const fecha = /copia del catálogo.*?(\d{4}-\d{2}-\d{2})/.exec(ultimosAvisos)?.[1];
+  const dias = fecha ? Math.floor((Date.now() - Date.parse(fecha)) / 864e5) : Infinity;
+  check(dias <= 3, `listar_catalogo: fuera de Argentina responde con la copia del catálogo, de hace ${Number.isFinite(dias) ? dias : "?"} días (máximo 3)`);
 }
 
 const busq = await call("buscar_datasets", { consulta: "precios surtidor", limite: 3 }, { lentoTolerable: true });
-// Si el buscador del portal falla, el conector responde igual con los destacados y un aviso: esa caída del portal se tolera.
-if (fueraDeArgentina) { if (busq !== undefined) check(busq?.resultados?.length > 0 || (busq?.aviso_buscador && busq?.destacados_del_sector?.length > 0), "buscar_datasets: 'precios surtidor' trae resultados (o, si el buscador del portal falla, los destacados con aviso)"); }
-else check(busq?.resultados?.[0]?.id === "precios-en-surtidor", "buscar_datasets: 'precios surtidor' trae primero el dataset precios-en-surtidor");
+// En la versión local fuera de Argentina, si el buscador del portal falla, el conector responde con los destacados y un aviso.
+if (catalogoActual) check(busq?.resultados?.[0]?.id === "precios-en-surtidor", "buscar_datasets: 'precios surtidor' trae primero el dataset precios-en-surtidor");
+else if (busq !== undefined) check(busq?.resultados?.length > 0 || (busq?.aviso_buscador && busq?.destacados_del_sector?.length > 0), "buscar_datasets: 'precios surtidor' trae resultados (o, si el buscador del portal falla, los destacados con aviso)");
+if (remoteUrl) {
+  const ficha = await call("ver_dataset", { id: "precios-en-surtidor" });
+  check(ficha?.recursos?.some((r) => r.formato === "CSV" && r.descarga), "ver_dataset: precios-en-surtidor trae sus archivos con link de descarga");
+}
 
 // CSV de prueba: precios en surtidor desde Argentina en local. Los servidores de Energía no aceptan conexiones desde la nube,
 // así que en remoto o fuera de Argentina se usa el archivo de nombres de RENAPER, que además se compara con el original.
@@ -180,8 +191,8 @@ if (usaNombres && filtrado) {
 }
 
 const salud = await call("buscar_datasets", { consulta: "establecimientos", tema: "salud", formato: "CSV", limite: 3 }, { lentoTolerable: true });
-// El catálogo anterior usa otros nombres de tema: fuera de Argentina solo se exige que la búsqueda responda.
-if (!fueraDeArgentina && !salud?.total) { failures++; console.log("FAIL filtro por tema sin resultados"); }
+// El catálogo anterior usa otros nombres de tema: ahí solo se exige que la búsqueda responda.
+if (catalogoActual && !salud?.total) { failures++; console.log("FAIL filtro por tema sin resultados"); }
 
 const series = await call("buscar_series", { consulta: "ipc nacional nivel general", limite: 3 });
 if (series?.[0]?.discontinuada) { failures++; console.log("FAIL serie discontinuada en primer lugar"); }
@@ -227,7 +238,7 @@ check(d0?.nomenclatura === "AV CORRIENTES 1500, Comuna 1, Ciudad Autónoma de Bu
 // Casos de error: deben volver como isError con un mensaje útil.
 // Además de fallar, cada error dice qué hacer.
 const e1 = await call("ver_dataset", { id: "no-existe-este-dataset" }, { expectError: true });
-check(/buscar_datasets/.test(e1 ?? "") || (fueraDeArgentina && /tiempo de espera/i.test(e1 ?? "")), "error de dataset inexistente: sugiere usar buscar_datasets");
+check(/buscar_datasets/.test(e1 ?? "") || (!catalogoActual && /tiempo de espera|respondió 5\d\d/i.test(e1 ?? "")), "error de dataset inexistente: sugiere usar buscar_datasets");
 const e2 = await call("leer_recurso", { url: "https://example.com/datos.csv" }, { expectError: true });
 check(/gob\.ar/.test(e2 ?? "") && /gov\.ar/.test(e2 ?? ""), "error de dominio no permitido: dice que solo se leen dominios del Estado (gob.ar y gov.ar)");
 const e2b = await call("leer_recurso", { url: "https://datos.gov.ar.example.com/x.csv" }, { expectError: true });
