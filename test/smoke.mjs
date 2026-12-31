@@ -389,6 +389,13 @@ const panoramas = {};
 for (const sector of Object.keys(MAX_MESES)) {
   const p = await call("panorama_sector", { sector });
   panoramas[sector] = p;
+  // El portal del registro de proveedores puede estar caído. Publicado, el panorama usa la última lectura guardada; en local no hay
+  // copia, así que ahí solo se avisa. Cualquier otra falla, o que cambie el archivo, sigue contando.
+  if (!remoteUrl && p?.no_disponibles) {
+    const caido = (n) => n.indicador === "Proveedores registrados" && /No se pudo conectar con datos\.produccion\.gob\.ar|tiempo de espera|respondió 5\d\d/i.test(n.motivo);
+    if (p.no_disponibles.some(caido)) console.log(`  AVISO panorama_sector ${sector}: el portal de proveedores no responde; al publicar se usa la última lectura guardada`);
+    p.no_disponibles = p.no_disponibles.filter((n) => !caido(n));
+  }
   check(p?.indicadores?.length > 0 && p.no_disponibles?.length === 0, `panorama_sector ${sector}: calcula todos sus indicadores${p?.no_disponibles?.length ? " (faltan: " + p.no_disponibles.map((n) => n.indicador + ": " + n.motivo).join("; ") + ")" : ""}`);
   // Un dato anual de un año cerrado (fracturas: el año en curso llega incompleto) se mide hasta el fin de ese año: tolera 15 meses.
   // Los datos anuales toleran 15 meses. Los que el organismo dejó de publicar (establecimientos por departamento, compras
@@ -538,6 +545,14 @@ if (remoteUrl) {
   check(petroleoApi?.serie?.length === 24 && petroleoApi.serie.at(-1).valor === petroleoApi.valor, "api/panorama: la producción de petróleo de Neuquén trae 24 meses y el último coincide con la cifra");
   const malo = await fetch(base + "/api/panorama?sector=narnia", { redirect: "manual" });
   check(malo.status === 400, `api/panorama: rechaza un sector que no existe (${malo.status})`);
+  // Copias de los archivos de Energía que el tablero lee completos (los listados de empresas).
+  for (const [dataset, columna] of [["precios-en-surtidor", "empresabandera"], ["generacion-electrica-centrales-de-generacion", "nombre_agente"], ["centrales-energia-renovables", "proyecto"]]) {
+    const r = await fetch(`${base}/api/copia?dataset=${dataset}`, { redirect: "manual" });
+    const csv = r.status === 200 ? await r.text() : "";
+    check(csv.split("\n")[0].includes(columna) && csv.split("\n").length > 100 && !!r.headers.get("x-copia-verificada"), `api/copia: ${dataset} completo y con fecha (${r.status}, ${csv.length} caracteres)`);
+  }
+  const ajeno = await fetch(base + "/api/copia?dataset=constructor", { redirect: "manual" });
+  check(ajeno.status === 400, `api/copia: rechaza un dataset fuera de la lista (${ajeno.status})`);
   const robots = await fetch(base + "/robots.txt", { redirect: "manual" });
   check(robots.status === 200 && (await robots.text()).includes("Allow: /"), "robots.txt permite indexar la raíz");
 }

@@ -11,6 +11,9 @@
 // servidor inestable (el 20/12/2026 la segunda descarga de precios en surtidor falló y el sector quedó incompleto). Si no hay
 // copia al día, se lee el original. Cada lectura que falla se reintenta 2 veces más contra el original y el motivo queda anotado.
 //
+// Registro de proveedores: su portal (datos.produccion.gob.ar) estuvo caído desde el 31/12/2026 y dejaba sin actualizar petróleo y
+// minería enteros. Como el archivo no cambia desde 2021, se guarda la última lectura buena y se usa, con su fecha, si no responde.
+//
 // Uso: npm run panoramas            (calcula y sube)
 //      npm run panoramas -- --prueba (calcula sin subir)
 import { execFile } from "node:child_process";
@@ -24,10 +27,11 @@ const run = promisify(execFile);
 const RAIZ = join(dirname(fileURLToPath(import.meta.url)), "..");
 const CARPETA = join(RAIZ, ".espejo");
 const ESTADO = join(CARPETA, "panoramas.json");
+const PROVEEDORES = join(CARPETA, "proveedores.json");
 const WRANGLER = join(RAIZ, "node_modules", "wrangler", "bin", "wrangler.js");
 const PRUEBA = process.argv.includes("--prueba");
 
-const { panorama, SECTOR_IDS, claveProvincia, PROVINCIAS } = await import(new URL("../dist/sectores.js", import.meta.url));
+const { panorama, SECTOR_IDS, claveProvincia, PROVINCIAS, URL_PROVEEDORES } = await import(new URL("../dist/sectores.js", import.meta.url));
 const { leerArchivo } = await import(new URL("../dist/archivos.js", import.meta.url));
 const { PREFIJO_PANORAMA, CLAVE_PANORAMAS, CLAVE_ESTADO, HOSTS_CON_COPIA, usarEspejo } = await import(new URL("../dist/espejo.js", import.meta.url));
 const VERSION = JSON.parse(readFileSync(join(RAIZ, "package.json"), "utf8")).version;
@@ -97,8 +101,14 @@ const subir = [];
 let completos = 0;
 const incompletos = [];
 
+/** Última lectura buena de proveedores por sector: { petroleo_gas: { leido, indicador }, … }. */
+const proveedores = existsSync(PROVEEDORES) ? JSON.parse(readFileSync(PROVEEDORES, "utf8")) : {};
+
 for (const sector of SECTOR_IDS) {
-  const nacional = await panorama(sector, leer);
+  const nacional = await panorama(sector, leer, undefined, proveedores[sector]);
+  const registro = nacional.indicadores.find((i) => i.fuente.descarga === URL_PROVEEDORES);
+  if (registro?.fuente.copia_descargada) log(`${sector}: el portal de proveedores no responde, se usa la lectura del ${registro.fuente.copia_descargada.slice(0, 10)}.`);
+  else if (registro) proveedores[sector] = { leido: new Date().toISOString(), indicador: registro };
   // Si falta algún indicador del total del país, algo falló al leer: no se guarda el sector y el conector lo calcula en vivo.
   if (nacional.no_disponibles.length) {
     incompletos.push(`${sector}: ${nacional.no_disponibles.map((n) => `${n.indicador} (${n.motivo})`).join(", ")}`);
@@ -106,7 +116,7 @@ for (const sector of SECTOR_IDS) {
   }
   completos++;
   const casos = [["", nacional]];
-  for (const p of PROVINCIAS) casos.push([claveProvincia(p), await panorama(sector, leer, p)]);
+  for (const p of PROVINCIAS) casos.push([claveProvincia(p), await panorama(sector, leer, p, proveedores[sector])]);
   for (const [prov, valor] of casos) {
     const key = `${PREFIJO_PANORAMA}${sector}|${prov}`;
     const json = JSON.stringify(valor);
@@ -121,6 +131,7 @@ log(`${completos} de ${SECTOR_IDS.length} sectores completos, ${subir.length} pa
 for (const i of incompletos) log(`INCOMPLETO (se calcula en vivo): ${i}`);
 
 if (!PRUEBA && completos > 0) {
+  writeFileSync(PROVEEDORES, JSON.stringify(proveedores));
   // La marca se escribe siempre: dice cuándo se verificó por última vez y con qué versión, aunque nada haya cambiado.
   const lote = [...subir.map(({ key, value }) => ({ key, value })), { key: CLAVE_PANORAMAS, value: JSON.stringify({ calculado: new Date().toISOString(), version: VERSION }) }];
   const archivo = join(CARPETA, "panoramas-lote.json");

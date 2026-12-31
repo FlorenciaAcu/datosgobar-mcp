@@ -52,8 +52,14 @@ const F = {
   proveedores: { organismo: "Secretaría de Industria y Comercio", dataset: "registro-nacional-de-desarrollo-de-proveedores-redepro", url: "https://datos.produccion.gob.ar/dataset/fbc475c7-d4ff-431a-8809-5ff5d6b62130/resource/d7ccc2ae-30da-44e4-9ef6-93a3cde45587/download/proveedores-nacionales-sectores-estrategicos.xlsx" },
 } satisfies Record<string, Fuente>;
 
+/** El registro de proveedores: scripts/panoramas.mjs guarda su última lectura, por si el portal no responde. */
+export const URL_PROVEEDORES = F.proveedores.url;
+
 /** Todas las fuentes de los panoramas: la prueba diaria verifica que cada una se pueda leer en producción. */
 export const FUENTES_SECTORES: Fuente[] = Object.values(F);
+
+/** Archivos que el tablero de industrias lee completos (/api/copia), por el nombre de su dataset. Lista cerrada a propósito. */
+export const COPIAS_PUBLICAS: Record<string, string> = Object.fromEntries([F.surtidor, F.centrales, F.renovables].map((f) => [f.dataset, f.url]));
 
 // ---------- Datasets clave por sector (para buscar_datasets) ----------
 
@@ -175,6 +181,13 @@ export interface Indicador {
   detalle?: Record<string, unknown>[];
   nota?: string;
   fuente: { organismo: string; ficha_dataset: string; descarga: string; copia_descargada?: string };
+}
+
+/** Última lectura buena del indicador de proveedores del país, para cuando su portal no responde (scripts/panoramas.mjs la guarda). */
+export interface UltimaLectura {
+  /** Cuándo se leyó el archivo original (ISO). */
+  leido: string;
+  indicador: Indicador;
 }
 
 export interface Panorama {
@@ -310,7 +323,7 @@ function indicadorCambios(k: ReturnType<typeof ranking>, que: string, unidad: st
   };
 }
 
-type Calculo = (leer: Leer, provincia?: string) => Promise<Indicador | Indicador[]>;
+type Calculo = (leer: Leer, provincia?: string, ultimaLectura?: UltimaLectura) => Promise<Indicador | Indicador[]>;
 
 /** Rubros de servicios que se cuentan en cada zona, por código de actividad a dos dígitos (CLAE de AFIP). */
 const RUBROS: { rubro: string; clae2: number[] }[] = [
@@ -349,9 +362,17 @@ const conAcentos = (t: string) =>
 /** Proveedores con nombre del REDEPRO que abastecen al sector. Es el único listado abierto de pymes proveedoras con razón social,
  *  pero el archivo no se actualiza desde 2021. El CUIT se da solo de empresas (30-, 33-, 34-): el de una persona es un dato personal. */
 function proveedoresRegistrados(sector: string): Calculo {
-  return async (leer, provincia) => {
-    const l = await leer(F.proveedores.url);
-    const empresas = l.filas
+  return async (leer, provincia, ultimaLectura) => {
+    let l: Awaited<ReturnType<Leer>>;
+    try {
+      l = await leer(F.proveedores.url);
+    } catch (err) {
+      // El archivo no cambia desde 2021: si el portal está caído, vale la última lectura, con su fecha a la vista.
+      const empresas = ultimaLectura?.indicador.detalle?.find((d) => Array.isArray(d.empresas))?.empresas as Proveedor[] | undefined;
+      if (!empresas?.length) throw err;
+      return armarProveedores(sector, empresas, { ...fuente(F.proveedores), copia_descargada: ultimaLectura!.leido }, provincia);
+    }
+    const empresas: Proveedor[] = l.filas
       .map((x) => ({
         empresa: String(x.razon_social ?? "").replace(/\s+/g, " ").trim(),
         cuit: String(x.cuit ?? "").replace(/\D/g, ""),
@@ -364,25 +385,38 @@ function proveedoresRegistrados(sector: string): Calculo {
       .map(({ sectores: _s, ...e }) => e)
       .sort((a, b) => a.empresa.localeCompare(b.empresa, "es"));
     if (!empresas.length) throw new Error(`el registro no trae proveedores de ${sector}`);
-    const nota =
-      "Registro Nacional de Desarrollo de Proveedores (REDEPRO): empresas anotadas en el programa de desarrollo de proveedores que declararon abastecer al sector. No es el total de proveedores. Es el último año publicado: el archivo se modificó por última vez en abril de 2021. Sin CUIT de personas humanas.";
-    if (provincia) {
-      const suyas = empresas.filter((e) => mismaProvincia(e.provincia, provincia)).map(({ provincia: _p, ...e }) => e);
-      // Cero es un dato: en esa provincia no se anotó ningún proveedor del sector.
-      return { indicador: `Proveedores registrados de ${sector.toLowerCase()}`, valor: suyas.length, unidad: "empresas", periodo: "2021", detalle: [{ empresas: suyas }], nota, fuente: fuente(F.proveedores, l) };
-    }
-    const porProvincia = Object.entries(empresas.reduce<Record<string, number>>((acc, e) => ((acc[e.provincia || "Sin dato"] = (acc[e.provincia || "Sin dato"] ?? 0) + 1), acc), {}))
-      .sort((a, b) => b[1] - a[1])
-      .map(([provincia, n]) => ({ provincia, empresas: n }));
-    return {
-      indicador: `Proveedores registrados de ${sector.toLowerCase()} (todo el país)`,
-      valor: empresas.length,
-      unidad: "empresas",
-      periodo: "2021",
-      detalle: [{ por_provincia: porProvincia }, { empresas }],
-      nota,
-      fuente: fuente(F.proveedores, l),
-    };
+    return armarProveedores(sector, empresas, fuente(F.proveedores, l), provincia);
+  };
+}
+
+interface Proveedor {
+  empresa: string;
+  cuit?: string;
+  provincia: string;
+  localidad: string;
+  otros_sectores: string[];
+}
+
+/** El indicador de proveedores, del país o de una provincia, a partir de la lista completa del sector. */
+function armarProveedores(sector: string, empresas: Proveedor[], origen: Indicador["fuente"], provincia?: string): Indicador {
+  const nota =
+    "Registro Nacional de Desarrollo de Proveedores (REDEPRO): empresas anotadas en el programa de desarrollo de proveedores que declararon abastecer al sector. No es el total de proveedores. Es el último año publicado: el archivo se modificó por última vez en abril de 2021. Sin CUIT de personas humanas.";
+  if (provincia) {
+    const suyas = empresas.filter((e) => mismaProvincia(e.provincia, provincia)).map(({ provincia: _p, ...e }) => e);
+    // Cero es un dato: en esa provincia no se anotó ningún proveedor del sector.
+    return { indicador: `Proveedores registrados de ${sector.toLowerCase()}`, valor: suyas.length, unidad: "empresas", periodo: "2021", detalle: [{ empresas: suyas }], nota, fuente: origen };
+  }
+  const porProvincia = Object.entries(empresas.reduce<Record<string, number>>((acc, e) => ((acc[e.provincia || "Sin dato"] = (acc[e.provincia || "Sin dato"] ?? 0) + 1), acc), {}))
+    .sort((a, b) => b[1] - a[1])
+    .map(([provincia, n]) => ({ provincia, empresas: n }));
+  return {
+    indicador: `Proveedores registrados de ${sector.toLowerCase()} (todo el país)`,
+    valor: empresas.length,
+    unidad: "empresas",
+    periodo: "2021",
+    detalle: [{ por_provincia: porProvincia }, { empresas }],
+    nota,
+    fuente: origen,
   };
 }
 
@@ -629,7 +663,10 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
           const l = await leer(f.url);
           // El año es el de fin de la fractura: la fecha de inicio a veces viene con día y mes invertidos.
           const anio = (x: Record<string, string>) => String(x.fecha_fin_fractura ?? "").slice(0, 4);
-          const filas = l.filas.filter((x) => /^\d{4}$/.test(anio(x)));
+          // Se descartan las fechas de fin futuras, que son errores de carga: con una sola (un pozo con fin en octubre de 2027,
+          // visto el 30/12/2026) el año en curso pasaba por cerrado y se informaba una caída que no existía.
+          const hoy = new Date().toISOString().slice(0, 10);
+          const filas = l.filas.filter((x) => /^\d{4}$/.test(anio(x)) && String(x.fecha_fin_fractura).slice(0, 10) <= hoy);
           const anios = [...new Set(filas.map(anio))].sort();
           // El año en curso llega incompleto y con atraso: la comparación es entre los dos últimos años cerrados.
           const enCurso = anios.at(-1)!;
@@ -1119,7 +1156,7 @@ export const SECTOR_IDS = Object.keys(PANORAMAS) as SectorId[];
 /** Calcula el panorama de un sector. Cada indicador falla por separado: si un archivo no responde, el resto se entrega igual. */
 export const nombreSector = (sector: SectorId) => PANORAMAS[sector].nombre;
 
-export async function panorama(sector: SectorId, leer: Leer, provincia?: string): Promise<Panorama> {
+export async function panorama(sector: SectorId, leer: Leer, provincia?: string, ultimaLectura?: UltimaLectura): Promise<Panorama> {
   const p = PANORAMAS[sector];
   // Cada archivo se lee una sola vez aunque lo usen varios indicadores.
   const leidos = new Map<string, ReturnType<Leer>>();
@@ -1127,7 +1164,7 @@ export async function panorama(sector: SectorId, leer: Leer, provincia?: string)
     if (!leidos.has(url)) leidos.set(url, leer(url));
     return leidos.get(url)!;
   };
-  const resultados = await Promise.allSettled(p.calculos.map((c) => c.calcular(leerUnaVez, provincia)));
+  const resultados = await Promise.allSettled(p.calculos.map((c) => c.calcular(leerUnaVez, provincia, ultimaLectura)));
   const indicadores: Indicador[] = [];
   const no_disponibles: Panorama["no_disponibles"] = [];
   resultados.forEach((res, i) => {

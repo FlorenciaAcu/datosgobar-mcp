@@ -1,8 +1,8 @@
 // Entrada para Cloudflare Workers. Solo atiende el endpoint del conector (/mcp).
 // Todo lo demás redirige a la página del conector en el portfolio.
 import { handleMcpRequest } from "./handler.js";
-import { MAX_EDAD_PANORAMA_MS, panoramaPublicado, usarEspejo } from "./espejo.js";
-import { claveProvincia, SECTOR_IDS, type SectorId } from "./sectores.js";
+import { copiaComprimida, leerCopia, MAX_EDAD_PANORAMA_MS, panoramaPublicado, usarEspejo } from "./espejo.js";
+import { claveProvincia, COPIAS_PUBLICAS, SECTOR_IDS, type SectorId } from "./sectores.js";
 import { registrarUso, type DatasetUso } from "./uso.js";
 // Archivos del ícono (assets/): wrangler los incluye como módulos según [[rules]] en wrangler.toml.
 import ICONO_SVG from "../assets/icon.svg";
@@ -169,6 +169,44 @@ async function apiPanorama(url: URL): Promise<Response> {
   return json({ ...guardado.panorama, calculado: guardado.calculado, desactualizado: !(edad <= MAX_EDAD_PANORAMA_MS) });
 }
 
+/** GET /api/copia?dataset=precios-en-surtidor: la copia diaria de un archivo de Energía, tal como lo publica el original.
+ *  La usa el tablero de industrias para los listados de empresas, que no están en los panoramas. Solo los datasets de
+ *  COPIAS_PUBLICAS. Sale comprimida como está guardada; se descomprime acá solo si quien la pide no acepta gzip. */
+async function apiCopia(request: Request): Promise<Response> {
+  const dataset = new URL(request.url).searchParams.get("dataset") ?? "";
+  if (!Object.hasOwn(COPIAS_PUBLICAS, dataset)) return json({ error: `dataset debe ser uno de: ${Object.keys(COPIAS_PUBLICAS).join(", ")}` }, 400);
+  const url = COPIAS_PUBLICAS[dataset];
+  const comunes = {
+    "Access-Control-Allow-Origin": "*",
+    "Access-Control-Expose-Headers": "X-Copia-Descargada, X-Copia-Verificada",
+    "Cache-Control": "public, max-age=3600",
+    Vary: "Accept-Encoding",
+  };
+  // Cloudflare reescribe Accept-Encoding antes de llegar acá: lo que pidió el cliente está en cf.clientAcceptEncoding.
+  const { cf } = request as { cf?: { clientAcceptEncoding?: string } };
+  if (/\bgzip\b/i.test(cf?.clientAcceptEncoding ?? request.headers.get("Accept-Encoding") ?? "")) {
+    const copia = await copiaComprimida(url);
+    if (copia) {
+      const headers = {
+        ...comunes,
+        "Content-Type": copia.ct ?? "text/csv; charset=utf-8",
+        "Content-Encoding": "gzip",
+        "X-Copia-Descargada": copia.descargada,
+        ...(copia.verificada && { "X-Copia-Verificada": copia.verificada }),
+      };
+      // encodeBody es de Workers: avisa que el cuerpo ya viene comprimido.
+      return new Response(copia.cuerpo, { headers, encodeBody: "manual" } as ResponseInit);
+    }
+  } else {
+    const copia = await leerCopia(url);
+    if (copia) {
+      for (const [k, v] of Object.entries(comunes)) copia.headers.set(k, v);
+      return copia;
+    }
+  }
+  return json({ error: "Todavía no hay una copia de este archivo." }, 404);
+}
+
 export default {
   async fetch(request: Request, env: Env, ctx?: { waitUntil(p: Promise<unknown>): void }): Promise<Response> {
     // src/indec.ts lee el token de process.env, igual que en la versión local; los secretos de Workers llegan en env.
@@ -178,7 +216,7 @@ export default {
     if (archivoIcono) return archivoIcono;
     if (pathname === "/") return new Response(RAIZ, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": CACHE_ICONO } });
     if (pathname === "/robots.txt") return new Response(ROBOTS, { headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": CACHE_ICONO } });
-    const esApi = pathname === "/api/panorama";
+    const esApi = pathname === "/api/panorama" || pathname === "/api/copia";
     if (pathname !== "/mcp" && !esApi) return Response.redirect(LANDING, 301);
     usarEspejo(env.ESPEJO);
 
@@ -192,7 +230,10 @@ export default {
       const { success } = await limitador.limit({ key: clave });
       if (!success) return demasiadosPedidos();
     }
-    if (esApi) return request.method === "GET" ? apiPanorama(new URL(request.url)) : json({ error: "Solo GET." }, 405);
+    if (esApi) {
+      if (request.method !== "GET") return json({ error: "Solo GET." }, 405);
+      return pathname === "/api/copia" ? apiCopia(request) : apiPanorama(new URL(request.url));
+    }
     // El conteo lee copias del pedido y de la respuesta y corre aparte: no demora la respuesta y, si falla, no la afecta.
     const pedido = request.clone();
     const inicio = Date.now();
