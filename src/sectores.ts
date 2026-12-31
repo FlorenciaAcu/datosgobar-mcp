@@ -632,7 +632,10 @@ const PANORAMAS: Record<SectorId, { nombre: string; calculos: { indicador: strin
           const l = await leer(f.url);
           // El año es el de fin de la fractura: la fecha de inicio a veces viene con día y mes invertidos.
           const anio = (x: Record<string, string>) => String(x.fecha_fin_fractura ?? "").slice(0, 4);
-          const filas = l.filas.filter((x) => /^\d{4}$/.test(anio(x)));
+          // Se descartan las fechas de fin futuras, que son errores de carga: con una sola (un pozo con fin en octubre de 2027,
+          // visto el 30/12/2026) el año en curso pasaba por cerrado y se informaba una caída que no existía.
+          const hoy = new Date().toISOString().slice(0, 10);
+          const filas = l.filas.filter((x) => /^\d{4}$/.test(anio(x)) && String(x.fecha_fin_fractura).slice(0, 10) <= hoy);
           const anios = [...new Set(filas.map(anio))].sort();
           // El año en curso llega incompleto y con atraso: la comparación es entre los dos últimos años cerrados.
           const enCurso = anios.at(-1)!;
