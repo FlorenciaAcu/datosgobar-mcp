@@ -24,16 +24,18 @@ const trunc = (s: unknown, n: number) => {
 };
 
 const ok = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data, null, 2) }] });
+/** Sin sangría: los mismos datos en cerca de la mitad de texto. Para respuestas largas, que ocupan el contexto del asistente. */
+const okCompacto = (data: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(data) }] });
 const fail = (err: unknown) => ({
   isError: true,
   content: [{ type: "text" as const, text: err instanceof Error ? err.message : String(err) }],
 });
 
 /** Envuelve cada handler para que los errores lleguen al modelo como texto legible, no como excepción.
- *  Con `aviso`, se agrega como un texto aparte a la respuesta (y al error). */
-function safe<A>(fn: (args: A) => Promise<unknown>, aviso?: string) {
+ *  Con `aviso`, se agrega como un texto aparte a la respuesta (y al error). `formato` arma el texto de la respuesta. */
+function safe<A>(fn: (args: A) => Promise<unknown>, aviso?: string, formato = ok) {
   return async (args: A) => {
-    const res: { isError?: boolean; content: { type: "text"; text: string }[] } = await fn(args).then(ok, fail);
+    const res: { isError?: boolean; content: { type: "text"; text: string }[] } = await fn(args).then(formato, fail);
     if (aviso) res.content.push({ type: "text", text: aviso });
     return res;
   };
@@ -329,7 +331,7 @@ server.registerTool(
       indicadores: resultado.indicadores.map(({ serie: _serie, ...i }) => ({ ...i, ...(i.periodo ? frescura(finDePeriodo(i.periodo)) : {}) })),
       como_citar: "Citar cada cifra con su organismo y el link de ficha_dataset; si trae copia_descargada, aclarar que se leyó una copia de esa fecha porque el servidor original no acepta conexiones desde fuera de Argentina.",
     };
-  }),
+  }, undefined, okCompacto),
 );
 
 server.registerTool(
