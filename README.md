@@ -7,7 +7,7 @@
 
 Servidor MCP para consultar el portal de datos abiertos del Estado argentino, [datos.gob.ar](https://datos.gob.ar), sus APIs de Series de Tiempo y Georef, y los datos del INDEC desde su API oficial, desde Claude, ChatGPT o cualquier cliente MCP. Cada respuesta trae la fuente y la fecha del dato.
 
-Versión 0.6.3. Proyecto independiente, no oficial.
+Versión 0.7.0. Proyecto independiente, no oficial.
 
 ## Uso rápido
 
@@ -36,6 +36,7 @@ Habla el protocolo MCP 2026-07-28 y también el de 2025, sin sesiones (SDK v2 de
 | `ver_dataset` | Detalle de un dataset: periodicidad, cobertura y recursos (archivos) |
 | `leer_recurso` | Lee CSV, XLSX y ZIP con CSV adentro, con filtros y conteo. Agrupa y calcula sumas, promedios, mínimos, máximos y conteos en el servidor, y puede quedarse solo con el período más reciente. Los CSV (también dentro de un ZIP) se leen en streaming, sin descargarlos completos |
 | `panorama_sector` | Cifras más recientes de una industria estratégica, con comparación anual y fuente: petróleo y gas (incluidas la inversión prevista por empresa, las fracturas de pozos, las empresas de servicios de cada zona y los proveedores con nombre del registro nacional de proveedores, de 2021), combustibles, minería (incluidos litio, la cartera de proyectos, empresas de servicios de cada zona, proveedores con nombre y a quién les compran las mineras), electricidad y renovables, y telecomunicaciones. Se puede filtrar por provincia |
+| `perfil_lugar` | Perfil de una ciudad, departamento o provincia y, si se pide, de un rubro en ese lugar: competidores y habitantes por cada uno (comparado con la provincia, el país y departamentos parecidos), empleo registrado, salario mediano llevado a hoy y tendencia reciente. Entiende nombres comunes de rubros ("panadería", "software") y avisa si el nombre del lugar se repite |
 | `datos_indec` | Datos del INDEC directo de su API oficial (Catálogo API-INDEC): IPC por región y rubro, canastas básicas, salarios, pobreza, mercado de trabajo, EMAE, producción industrial, costo de la construcción, precios mayoristas, comercio exterior y población. Suele tener el último dato antes que la API de Series de Tiempo. Lista y describe las tablas sin token; para traer datos usa un token del INDEC (la versión por URL ya lo tiene) |
 | `buscar_series` | Busca series de tiempo oficiales (IPC, tipo de cambio, EMAE…) |
 | `obtener_series` | Valores de series: rango, últimos N, variación mensual o interanual, cambio de frecuencia |
@@ -44,8 +45,12 @@ Habla el protocolo MCP 2026-07-28 y también el de 2025, sin sesiones (SDK v2 de
 | `georef_ubicar` | Convierte coordenadas en provincia, departamento y municipio |
 | `georef_normalizar` | Normaliza nombres de lugares y direcciones al formato oficial, con id y centroide |
 
+**Preguntas guiadas** (prompts de MCP, en las apps que los muestran): `por_donde_empezar`, `evaluar_un_negocio`, `conocer_un_lugar`, `comparar_lugares`, `buscar_clientes` e `informe_de_industria`.
+
 Ejemplos de preguntas que resuelve:
 
+- "¿Cómo está Villa María para abrir una panadería?"
+- "¿De qué vive Rafaela?"
 - "¿Cuál es el precio promedio de la nafta súper en Córdoba según el dataset de surtidores?"
 - "Traeme la inflación interanual de los últimos 12 meses."
 - "¿Cuánto oro y plata exportó Argentina en 2024?"
@@ -145,12 +150,18 @@ Cuando un archivo no se puede leer desde la nube ni tiene copia, `leer_recurso` 
 - **Series discontinuadas al final y series clave primero.** La búsqueda de la API suele rankear primero series discontinuadas, y para consultas como "ipc nacional nivel general" no devuelve la serie del INDEC. `buscar_series` pone primero 13 indicadores clave con ids verificados (`src/seriesClave.ts`) y deja las discontinuadas al final; una prueba controla que esos ids sigan vigentes.
 - **Filtros sin tildes ni mayúsculas.** "Córdoba", "CORDOBA" y "cordoba" coinciden.
 - **Industrias estratégicas.** `panorama_sector` (`src/sectores.ts`) lee archivos chicos y verificados de la Secretaría de Energía, la Secretaría de Minería y ENACOM y calcula en el servidor el último dato, la comparación con un año antes y rankings, cada cifra con su fuente. Los rankings de empresas y provincias traen el mismo mes un año antes y la variación, y un indicador aparte dice quiénes explican el cambio total: así el modelo no cruza dos meses a mano, que es donde se equivoca. Cada indicador falla por separado: si un archivo no responde, el resto se entrega y la respuesta dice qué faltó y por qué. Con provincia, filtra lo que tiene apertura provincial y explica lo que no. En combustibles usa la mediana de los precios con vigencia en los últimos 90 días, porque algunas estaciones dejan de actualizar su precio. `buscar_datasets` muestra primero los datasets clave del sector cuando la búsqueda es de una de estas industrias. La prueba diaria verifica que cada panorama se calcule completo y con datos recientes.
+- **Lugares y rubros.** `perfil_lugar` (`src/lugares.ts`) cruza los archivos del CEP XXI de establecimientos (2022), puestos y salarios (hasta noviembre de 2023). Pesan entre 10 y 104 MB, pero están ordenados por fecha: se baja solo el final con `Range`. Los datos son por departamento, no por ciudad, y la respuesta lo dice. Los establecimientos se cuentan por rubro exacto; el empleo y los salarios solo existen por rama. Como lo local termina en 2023, se suma la tendencia de la provincia y del país, que es más nueva. Tres departamentos que cambiaron de código (Chascomús, Río Grande y Ushuaia) se convierten al código actual del INDEC. La población (`src/poblacion.ts`) se regenera con `node scripts/poblacion.mjs`.
+- **De "panadería" a los códigos.** `src/rubros.ts` traduce los rubros más consultados a códigos CLAE con una lista escrita a mano; el resto se busca en el nomenclador, sin las exclusiones ("no incluye heladerías…"). La respuesta muestra qué actividades tomó, y las cercanas cuando un rubro se registra de varias formas.
 - **Información, no filas.** `leer_recurso` agrupa y suma en el servidor (`agrupar_por`, `medidas`) y puede quedarse con el último período (`solo_ultimo_periodo`), para responder "empleo por sector en el último mes" sin mandar miles de filas al modelo.
 - **Antigüedad explícita.** Las respuestas con fechas traen `datos_hasta` y `meses_de_antiguedad`, y avisan cuando el dato tiene más de 12 meses. Muchos archivos por departamento del portal terminan en 2023.
 - **Inflación.** Comparar pesos de fechas distintas sin ajustar lleva a conclusiones falsas: `ajustar_por_inflacion` usa el IPC nacional del INDEC (desde diciembre de 2016).
 - **Links de fuente.** Las respuestas traen `ficha_dataset` (la ficha en datos.gob.ar) y `descarga` o `descarga_csv`, y las instrucciones piden citarlos como links. La ficha de una serie se busca por título exacto en el catálogo: si no aparece, no se inventa. La prueba de humo verifica que todos los links sean de `*.gob.ar` y abran.
 - **Caché.** Las respuestas del catálogo se guardan 1 hora (separadas por origen, porque fuera de Argentina el catálogo es otro), las series 3 horas y Georef 24 horas. En Cloudflare se usa la Cache API; en local, memoria.
 - **Errores legibles.** Los errores (dataset inexistente, columna mal escrita, timeout) vuelven como texto para que el modelo pueda corregirse.
+
+## Examen
+
+`npm run examen` le hace a Claude 26 preguntas reales (`examen/preguntas.mjs`) con el conector como única herramienta y corrige las respuestas contra los archivos y las APIs originales, calculados por separado (`examen/fuentes.mjs`). Corrige un programa, no otra IA: revisa las cifras, la fecha, la fuente, la herramienta usada y que se aclare lo que el dato no dice. Usa Claude Code con la sesión de quien lo corre, así que gasta de su plan; por eso no corre solo. `node examen/correr.mjs --esperado` muestra las respuestas correctas sin preguntar nada.
 
 ## Limitaciones conocidas
 

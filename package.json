@@ -1,6 +1,6 @@
 {
   "name": "datosgobar-mcp",
-  "version": "0.6.3",
+  "version": "0.7.0",
   "description": "Servidor MCP para el portal de datos abiertos de Argentina (datos.gob.ar)",
   "keywords": [
     "mcp",
@@ -29,10 +29,12 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "test": "node test/smoke.mjs",
+    "test:lugares": "node test/lugares.mjs",
+    "examen": "npm run build && node examen/correr.mjs",
     "test:prod": "node test/smoke.mjs https://datos.florenciaux.com/mcp",
-    "predeploy": "npm run build && npm test",
+    "predeploy": "npm run build && npm test && npm run test:lugares",
     "deploy": "wrangler deploy",
-    "postdeploy": "npm run panoramas && npm run test:prod",
+    "postdeploy": "npm run panoramas && npm run test:prod && npm run test:lugares -- https://datos.florenciaux.com/mcp",
     "espejo": "node scripts/espejo.mjs",
     "uso": "node scripts/uso.mjs",
     "panoramas": "node scripts/panoramas.mjs"
