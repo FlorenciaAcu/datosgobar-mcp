@@ -378,6 +378,13 @@ const panoramas = {};
 for (const sector of Object.keys(MAX_MESES)) {
   const p = await call("panorama_sector", { sector });
   panoramas[sector] = p;
+  // El portal del registro de proveedores puede estar caído. Publicado, el panorama usa la última lectura guardada; en local no hay
+  // copia, así que ahí solo se avisa. Cualquier otra falla, o que cambie el archivo, sigue contando.
+  if (!remoteUrl && p?.no_disponibles) {
+    const caido = (n) => n.indicador === "Proveedores registrados" && /No se pudo conectar con datos\.produccion\.gob\.ar|tiempo de espera|respondió 5\d\d/i.test(n.motivo);
+    if (p.no_disponibles.some(caido)) console.log(`  AVISO panorama_sector ${sector}: el portal de proveedores no responde; al publicar se usa la última lectura guardada`);
+    p.no_disponibles = p.no_disponibles.filter((n) => !caido(n));
+  }
   check(p?.indicadores?.length > 0 && p.no_disponibles?.length === 0, `panorama_sector ${sector}: calcula todos sus indicadores${p?.no_disponibles?.length ? " (faltan: " + p.no_disponibles.map((n) => n.indicador + ": " + n.motivo).join("; ") + ")" : ""}`);
   // Un dato anual de un año cerrado (fracturas: el año en curso llega incompleto) se mide hasta el fin de ese año: tolera 15 meses.
   // Los datos anuales toleran 15 meses. Los que el organismo dejó de publicar (establecimientos por departamento, compras

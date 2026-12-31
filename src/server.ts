@@ -11,7 +11,7 @@ import { panoramaGuardado } from "./espejo.js";
 import { catalogoIndec, consultarIndec, describirIndec, CITA_INDEC } from "./indec.js";
 
 /** Versión del conector: se informa al cliente y separa el caché entre publicaciones. */
-const VERSION = "0.6.2";
+const VERSION = "0.6.3";
 
 const CKAN = "https://datos.gob.ar/api/3/action";
 const SERIES = "https://apis.datos.gob.ar/series/api";
@@ -329,7 +329,7 @@ server.registerTool(
       ...resultado,
       // La serie de evolución es para el tablero de industrias (/api/panorama): al asistente le alcanza con el último dato y la comparación.
       indicadores: resultado.indicadores.map(({ serie: _serie, ...i }) => ({ ...i, ...(i.periodo ? frescura(finDePeriodo(i.periodo)) : {}) })),
-      como_citar: "Citar cada cifra con su organismo y el link de ficha_dataset; si trae copia_descargada, aclarar que se leyó una copia de esa fecha porque el servidor original no acepta conexiones desde fuera de Argentina.",
+      como_citar: "Citar cada cifra con su organismo y el link de ficha_dataset; si trae copia_descargada, aclarar que se leyó una copia de esa fecha porque el servidor original no respondió (varios no aceptan conexiones desde fuera de Argentina).",
     };
   }, undefined, okCompacto),
 );
