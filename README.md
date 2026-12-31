@@ -100,7 +100,7 @@ En `claude_desktop_config.json`:
 
 El mismo servidor funciona por HTTP (`src/handler.ts`, Streamable HTTP sin sesiones). Tiene límites más bajos que la versión local: hasta 50 MB y 45 segundos por lectura, y 25 MB para los XLSX, que se cargan completos en memoria.
 
-**Publicada en Cloudflare Workers:** `https://datos.florenciaux.com/mcp`. La dirección anterior, `https://mcp-datosgobar.florenciaux.com/mcp`, sigue funcionando. Fuera de Argentina, datos.gob.ar responde con la versión anterior de su catálogo, y el conector lo avisa en esas respuestas.
+**Publicada en Cloudflare Workers:** `https://datos.florenciaux.com/mcp`. La dirección anterior, `https://mcp-datosgobar.florenciaux.com/mcp`, sigue funcionando. Fuera de Argentina, datos.gob.ar responde con error o con la versión anterior de su catálogo: ahí el conector busca en su propia copia diaria del catálogo y lo avisa en la respuesta.
 
 **Límite de pedidos** (Workers Rate Limiting, configurado en `wrangler.toml` y `src/worker.ts`). Al pasarse, `/mcp` responde 429 con `Retry-After`:
 
@@ -113,14 +113,14 @@ Para publicarla: `npm run deploy`. Antes de publicar compila y corre la prueba l
 **Controles automáticos (GitHub Actions):**
 
 - `pruebas.yml`: en cada cambio subido a `main`, compila, arma el Worker sin publicarlo y corre la prueba local.
-- `prueba-diaria.yml`: todos los días a las 8:00 (hora de Argentina) prueba la versión publicada. Si falla, GitHub avisa por mail. También se puede correr a mano desde la pestaña Actions.
+- `prueba-diaria.yml`: todos los días a las 8:00 (hora de Argentina) prueba la versión publicada. Si falla, GitHub avisa por mail. Si se cae un portal del Estado, queda como aviso y no manda mail, salvo en la búsqueda, el listado y el detalle de datasets: esos tienen copia propia y tienen que responder siempre. También falla si la copia del catálogo tiene más de 3 días. También se puede correr a mano desde la pestaña Actions.
 - Los registros de pedidos y errores se ven en Cloudflare, en Workers > datosgobar-mcp > Observability.
 
 **Acceso desde la nube (verificado el 19/12/2026):** algunos servidores del Estado responden distinto a pedidos que vienen de la nube.
 
 | Servicio | Cloudflare Workers | Vercel (Washington y San Pablo) | Conexión en Argentina |
 |---|---|---|---|
-| Catálogo (`datos.gob.ar`) | Funciona | 15 a 50 s, con el catálogo del portal anterior | Funciona |
+| Catálogo (`datos.gob.ar`) | Funciona si quien consulta está en Argentina. Desde afuera, error 502 (31/12/2026): se lee la copia diaria | 15 a 50 s, con el catálogo del portal anterior | Funciona |
 | Series y Georef (`apis.datos.gob.ar`) | Funciona | Funciona | Funciona |
 | CSV de infra.datos, datos.jus, obraspublicas, renaper, transporte | Funciona | No probado | Funciona |
 | ZIP y XLSX de infra.datos, datos.jus y datos.salud | Funciona | No probado | Funciona (en la versión local, datos.salud necesita el certificado de `src/certificados.ts`) |
@@ -128,6 +128,8 @@ Para publicarla: `npm run deploy`. Antes de publicar compila y corre la prueba l
 | CSV de www.economia.gob.ar | Error 522 | Falla | Falla: el certificado TLS no corresponde al dominio |
 
 **Conteo anónimo de uso.** `src/uso.ts` registra en Workers Analytics Engine solo qué app se conecta (el nombre que ella misma informa), qué herramienta se usa, en `panorama_sector` qué industria, si la consulta salió bien o con error y cuánto tardó. No guarda el texto de las preguntas ni de los errores, otros argumentos, la IP ni nada que identifique a una persona; Cloudflare lo conserva tres meses. Las pruebas automáticas mandan el encabezado `x-datosgobar-prueba` y no se cuentan. `npm run uso` muestra el resumen (necesita un token de Cloudflare con permiso de lectura de Account Analytics en `.env.uso`; no va en `.env` porque wrangler lo tomaría en lugar de tu sesión). claude.ai reutiliza conexiones, así que la cifra fiel es la de consultas a herramientas.
+
+**Copia diaria del catálogo.** datos.gob.ar decide qué responder según el país de quien consulta, y las consultas de claude.ai y otros asistentes web salen de servidores en otros países. Del 29 al 31/12/2026 todas esas búsquedas dieron error 502, mientras que desde Argentina el portal funcionaba. Por eso `scripts/espejo.mjs`, que ya recorre el catálogo completo una vez por día, guarda también una copia (`scripts/catalogo.mjs`, `src/catalogo.ts`): un índice para buscar y 64 fragmentos con el detalle, unos 7 MB en total. Fuera de Argentina, `buscar_datasets`, `listar_catalogo`, `ver_dataset` y `leer_recurso` con `recurso_id` usan la copia; desde Argentina consultan el portal y usan la copia solo si está caído. La respuesta dice que es una copia y de qué fecha. El orden de los resultados se parece al del portal, pero no es idéntico. Si el catálogo se achica a menos de la mitad de un día para el otro, se conserva la copia anterior. La primera copia, o una a mano, se hace con `npm run catalogo` desde Argentina. La versión local no tiene copia: siempre consulta el portal.
 
 **Copia diaria de Energía y Minería.** Como esos servidores solo responden dentro de Argentina, `scripts/espejo.mjs` corre una vez por día desde una conexión en Argentina (tarea programada), baja cada archivo tal cual, lo comprime y lo guarda en Workers KV con la URL original como clave. Solo sube lo que cambió. El Worker lee esa copia (`src/espejo.ts`) y la respuesta lo avisa con la fecha de la copia y de la última verificación. No se copian los archivos de más de 150 MB (como los históricos de producción por pozo). La prueba diaria falla si la última verificación tiene más de 3 días.
 
@@ -156,7 +158,7 @@ Cuando un archivo no se puede leer desde la nube ni tiene copia, `leer_recurso` 
 - **Antigüedad explícita.** Las respuestas con fechas traen `datos_hasta` y `meses_de_antiguedad`, y avisan cuando el dato tiene más de 12 meses. Muchos archivos por departamento del portal terminan en 2023.
 - **Inflación.** Comparar pesos de fechas distintas sin ajustar lleva a conclusiones falsas: `ajustar_por_inflacion` usa el IPC nacional del INDEC (desde diciembre de 2016).
 - **Links de fuente.** Las respuestas traen `ficha_dataset` (la ficha en datos.gob.ar) y `descarga` o `descarga_csv`, y las instrucciones piden citarlos como links. La ficha de una serie se busca por título exacto en el catálogo: si no aparece, no se inventa. La prueba de humo verifica que todos los links sean de `*.gob.ar` y abran.
-- **Caché.** Las respuestas del catálogo se guardan 1 hora (separadas por origen, porque fuera de Argentina el catálogo es otro), las series 3 horas y Georef 24 horas. En Cloudflare se usa la Cache API; en local, memoria.
+- **Caché.** Las respuestas del catálogo en vivo se guardan 1 hora (separadas por origen, porque fuera de Argentina el catálogo es otro), las series 3 horas y Georef 24 horas. En Cloudflare se usa la Cache API; en local, memoria.
 - **Errores legibles.** Los errores (dataset inexistente, columna mal escrita, timeout) vuelven como texto para que el modelo pueda corregirse.
 
 ## Examen

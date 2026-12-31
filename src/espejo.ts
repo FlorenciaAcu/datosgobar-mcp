@@ -53,6 +53,13 @@ export async function leerCopia(url: string): Promise<Response | null> {
   });
 }
 
+/** El servidor de Energía manda el tipo como dirección ("https://www.iana.org/assignments/media-types/text/csv"), que no es un
+ *  Content-Type válido. Se corrige al leer, así vale también para las copias ya guardadas. */
+export function tipoMime(ct: string | undefined): string | undefined {
+  const tipo = ct?.replace(/^https?:\/\/www\.iana\.org\/assignments\/media-types\//i, "").trim();
+  return tipo && /^[\w.+-]+\/[\w.+-]+(\s*;.*)?$/.test(tipo) ? tipo : undefined;
+}
+
 /** La copia tal como está guardada (comprimida con gzip), para reenviarla sin gastar CPU en descomprimirla. */
 export async function copiaComprimida(url: string): Promise<{ cuerpo: ReadableStream; ct?: string; descargada: string; verificada?: string } | null> {
   if (!kv) return null;
@@ -62,7 +69,7 @@ export async function copiaComprimida(url: string): Promise<{ cuerpo: ReadableSt
   ]);
   await corrida.value?.cancel();
   if (!value || !metadata) return null;
-  return { cuerpo: value, ct: metadata.ct, descargada: metadata.descargado, verificada: corrida.metadata?.descargado };
+  return { cuerpo: value, ct: tipoMime(metadata.ct), descargada: metadata.descargado, verificada: corrida.metadata?.descargado };
 }
 
 /** Panoramas ya calculados por scripts/panoramas.mjs (una vez por día, desde Argentina). Clave: __panorama|sector|provincia. */
@@ -94,4 +101,9 @@ export async function panoramaGuardado(sector: string, provincia: string, versio
   if (!valor || !marca?.calculado || marca.version !== version) return null;
   if (Date.now() - Date.parse(marca.calculado) > MAX_EDAD_PANORAMA_MS) return null;
   return { ...(valor as object), calculado: marca.calculado };
+}
+
+/** Un valor JSON de KV, o null si no hay copias (versión local), si la clave no existe o si KV falla. */
+export async function leerJson(clave: string): Promise<unknown | null> {
+  return kv ? kv.get(clave, { type: "json" }).catch(() => null) : null;
 }

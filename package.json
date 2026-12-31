@@ -28,14 +28,15 @@
   "scripts": {
     "build": "tsc",
     "start": "node dist/index.js",
-    "test": "node test/smoke.mjs",
+    "test": "node test/catalogo.mjs && node test/smoke.mjs",
     "test:lugares": "node test/lugares.mjs",
     "examen": "npm run build && node examen/correr.mjs",
     "test:prod": "node test/smoke.mjs https://datos.florenciaux.com/mcp",
     "predeploy": "npm run build && npm test && npm run test:lugares",
     "deploy": "wrangler deploy",
-    "postdeploy": "npm run panoramas && npm run test:prod && npm run test:lugares -- https://datos.florenciaux.com/mcp",
+    "postdeploy": "npm run catalogo && npm run panoramas && npm run test:prod && npm run test:lugares -- https://datos.florenciaux.com/mcp",
     "espejo": "node scripts/espejo.mjs",
+    "catalogo": "node scripts/catalogo.mjs",
     "uso": "node scripts/uso.mjs",
     "panoramas": "node scripts/panoramas.mjs"
   },
