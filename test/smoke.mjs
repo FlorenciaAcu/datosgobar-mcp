@@ -44,6 +44,8 @@ const herramientasCaidas = new Set();
 const short = (s, n = 700) => (s.length > n ? s.slice(0, n) + " …" : s);
 // Textos extra de la última respuesta (por ejemplo, el aviso de catálogo fuera de Argentina).
 let ultimosAvisos = "";
+// Texto principal de la última respuesta, tal como lo recibe el asistente.
+let ultimoTexto = "";
 
 // Fuera de Argentina el catálogo anterior de datos.gob.ar a veces tarda más que el tiempo de espera del conector.
 // Es una limitación conocida del portal: con lentoTolerable, ese caso se informa como AVISO y no hace fallar la prueba.
@@ -52,6 +54,7 @@ async function call(name, args, { expectError = false, lentoTolerable = false } 
   // El catálogo anterior tarda hasta 50 s por consulta: más margen que los 60 s por defecto del cliente.
   const res = await client.callTool({ name, arguments: args }, { timeout: 120_000 });
   const text = res.content?.[0]?.text ?? "";
+  ultimoTexto = text;
   ultimosAvisos = (res.content ?? []).slice(1).map((c) => c.text ?? "").join("\n");
   const passed = expectError ? res.isError === true : !res.isError;
   if (!passed && lentoTolerable && fueraDeArgentina && /tiempo de espera|respondió 5\d\d/i.test(text)) {
@@ -396,6 +399,10 @@ check(nafta?.mediana > 100 && nafta?.estaciones > 100, `panorama combustibles: n
 
 // La serie de evolución es solo para el tablero (/api/panorama): el asistente no la recibe.
 check(Object.values(panoramas).every((p) => (p?.indicadores ?? []).every((i) => !("serie" in i))), "panorama_sector: no entrega la serie de evolución al asistente");
+
+// Las respuestas de los panoramas son largas: van sin sangría, que duplicaba su tamaño. Solo se controla en la versión local,
+// para que la prueba diaria no falle entre que se sube el cambio y se publica.
+if (!remoteUrl && panoramas.telecomunicaciones) check(!ultimoTexto.includes("\n"), "panorama_sector: la respuesta no lleva sangría");
 
 // Con provincia: filtra y explica lo que no se abre por provincia (sin fallar).
 const neuquen = await call("panorama_sector", { sector: "petroleo_gas", provincia: "Neuquén" });
