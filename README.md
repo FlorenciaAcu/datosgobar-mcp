@@ -7,7 +7,7 @@
 
 Servidor MCP para consultar el portal de datos abiertos del Estado argentino, [datos.gob.ar](https://datos.gob.ar), sus APIs de Series de Tiempo y Georef, y los datos del INDEC desde su API oficial, desde Claude, ChatGPT o cualquier cliente MCP. Cada respuesta trae la fuente y la fecha del dato.
 
-Versión 0.6.3. Proyecto independiente, no oficial.
+Versión 0.6.4. Proyecto independiente, no oficial.
 
 ## Uso rápido
 

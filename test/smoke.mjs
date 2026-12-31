@@ -549,7 +549,7 @@ if (remoteUrl) {
   for (const [dataset, columna] of [["precios-en-surtidor", "empresabandera"], ["generacion-electrica-centrales-de-generacion", "nombre_agente"], ["centrales-energia-renovables", "proyecto"]]) {
     const r = await fetch(`${base}/api/copia?dataset=${dataset}`, { redirect: "manual" });
     const csv = r.status === 200 ? await r.text() : "";
-    check(csv.split("\n")[0].includes(columna) && csv.split("\n").length > 100 && !!r.headers.get("x-copia-verificada"), `api/copia: ${dataset} completo y con fecha (${r.status}, ${csv.length} caracteres)`);
+    check(csv.split("\n")[0].includes(columna) && csv.split("\n").length > 100 && !!r.headers.get("x-copia-verificada") && /^text\/csv\b/.test(r.headers.get("content-type") ?? ""), `api/copia: ${dataset} completo, con fecha y como text/csv (${r.status}, ${csv.length} caracteres)`);
   }
   const ajeno = await fetch(base + "/api/copia?dataset=constructor", { redirect: "manual" });
   check(ajeno.status === 400, `api/copia: rechaza un dataset fuera de la lista (${ajeno.status})`);

@@ -12,7 +12,7 @@ import { copiaCatalogo, type CopiaCatalogo } from "./catalogo.js";
 import { catalogoIndec, consultarIndec, describirIndec, CITA_INDEC } from "./indec.js";
 
 /** Versión del conector: se informa al cliente y separa el caché entre publicaciones. */
-const VERSION = "0.6.3";
+const VERSION = "0.6.4";
 
 const CKAN = "https://datos.gob.ar/api/3/action";
 const SERIES = "https://apis.datos.gob.ar/series/api";

@@ -2,7 +2,7 @@
 // responde lo que cada caso necesita. Recorre el conector completo, como lo llama el Worker.
 import assert from "node:assert/strict";
 import { prepararCatalogo } from "../dist/catalogo.js";
-import { usarEspejo } from "../dist/espejo.js";
+import { leerCopia, tipoMime, usarEspejo } from "../dist/espejo.js";
 import { handleMcpRequest } from "../dist/handler.js";
 
 const dataset = (name, title, notes, tema, recursos, extra = {}) => ({
@@ -97,5 +97,20 @@ assert.match(r.avisos, /copia del catálogo/);
 portal(404, { error: { message: "No encontrado" } });
 r = await llamar("ver_dataset", { id: "gastos-de-personal" }, "AR");
 assert.ok(r.error && /No encontré/.test(r.texto));
+
+// Content-Type de las copias: Energía manda una dirección de iana.org en lugar del tipo.
+assert.equal(tipoMime("https://www.iana.org/assignments/media-types/text/csv"), "text/csv");
+assert.equal(tipoMime("text/csv; charset=utf-8"), "text/csv; charset=utf-8");
+assert.equal(tipoMime("https://example.com/otra"), undefined);
+assert.equal(tipoMime(undefined), undefined);
+usarEspejo({
+  get: async () => null,
+  getWithMetadata: async () => ({
+    value: new Blob(["a,b"]).stream().pipeThrough(new CompressionStream("gzip")),
+    metadata: { descargado: "2026-12-31", ct: "https://www.iana.org/assignments/media-types/text/csv" },
+  }),
+});
+const copia = await leerCopia("https://datos.energia.gob.ar/x.csv");
+assert.deepEqual([copia.headers.get("content-type"), await copia.text()], ["text/csv", "a,b"]);
 
 console.log("Copia del catálogo: todas las pruebas pasaron");
