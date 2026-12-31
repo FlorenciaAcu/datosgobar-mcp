@@ -26,5 +26,5 @@ jobs:
         # Si falla, espera 10 minutos y prueba otra vez: una caída corta de un portal no manda mail.
         run: npm run test:prod || (echo "Falló, se reintenta en 10 minutos" && sleep 600 && npm run test:prod)
         env:
-          FUERA_DE_ARGENTINA: "1" # GitHub corre en EE. UU.: datos.gob.ar responde con su catálogo anterior
-          TOLERAR_EXTERNAS: "1" # un portal del Estado caído queda como aviso, no como falla del conector
+          FUERA_DE_ARGENTINA: "1" # GitHub corre en EE. UU.: ahí el conector tiene que responder con su copia del catálogo
+          TOLERAR_EXTERNAS: "1" # un portal del Estado caído queda como aviso, no como falla del conector (menos el catálogo, que tiene copia propia)

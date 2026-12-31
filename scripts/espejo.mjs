@@ -18,6 +18,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { gzipSync } from "node:zlib";
+import { guardarCatalogo, recorrerCatalogo } from "./catalogo.mjs";
 
 const RAIZ = join(dirname(fileURLToPath(import.meta.url)), "..");
 const CARPETA = join(RAIZ, ".espejo"); // estado local y registro (no se sube a git)
@@ -60,27 +61,19 @@ async function conReintentos(fn, intentos = 4) {
   }
 }
 
-/** Todos los recursos del catálogo alojados en los servidores bloqueados. Páginas chicas: las grandes se cortan seguido. */
-async function recursosBloqueados() {
+/** Los recursos del catálogo alojados en los servidores bloqueados. */
+function recursosBloqueados(paquetes) {
   const out = new Map();
-  for (let start = 0; ; start += 25) {
-    const pagina = await conReintentos(async () => {
-      const r = await fetch(`https://datos.gob.ar/api/3/action/package_search?rows=25&start=${start}`, { signal: AbortSignal.timeout(60_000) });
-      if (!r.ok) throw new Error(`catálogo HTTP ${r.status}`);
-      return (await r.json()).result;
-    });
-    for (const p of pagina.results) {
-      for (const rec of p.resources ?? []) {
-        let host;
-        try {
-          host = new URL(rec.url).hostname;
-        } catch {
-          continue;
-        }
-        if (HOSTS.test(host) && FORMATOS.test(rec.format ?? "")) out.set(rec.url, { url: rec.url, dataset: p.name, nombre: rec.name });
+  for (const p of paquetes) {
+    for (const rec of p.resources ?? []) {
+      let host;
+      try {
+        host = new URL(rec.url).hostname;
+      } catch {
+        continue;
       }
+      if (HOSTS.test(host) && FORMATOS.test(rec.format ?? "")) out.set(rec.url, { url: rec.url, dataset: p.name, nombre: rec.name });
     }
-    if (start + 25 >= pagina.count) break;
   }
   return [...out.values()];
 }
@@ -114,7 +107,16 @@ async function subir(url, gz, meta) {
   3);
 }
 
-const recursos = (await recursosBloqueados()).filter((r) => !SOLO || r.dataset.includes(SOLO));
+const paquetes = await recorrerCatalogo();
+// La copia del catálogo sale del mismo recorrido. Va primero y aparte: si falla, los archivos se copian igual.
+if (!SOLO) {
+  try {
+    log(await guardarCatalogo(paquetes, { prueba: PRUEBA }));
+  } catch (err) {
+    log(`ERROR al guardar la copia del catálogo: ${err.message}`);
+  }
+}
+const recursos = recursosBloqueados(paquetes).filter((r) => !SOLO || r.dataset.includes(SOLO));
 log(`Inicio${PRUEBA ? " (prueba, sin subir)" : ""}: ${recursos.length} archivos de Energía y Minería en el catálogo.`);
 const cuenta = { subidos: 0, sinCambios: 0, grandes: 0, errores: 0 };
 
