@@ -9,10 +9,13 @@ import { conCache } from "./cache.js";
 import { claveProvincia, esProvincia, nombreSector, panorama, PROVINCIAS, SECTOR_IDS, sectoresDeConsulta, type Panorama, type SectorId } from "./sectores.js";
 import { hayEspejo, panoramaGuardado } from "./espejo.js";
 import { copiaCatalogo, type CopiaCatalogo } from "./catalogo.js";
+import { perfilLugar } from "./lugares.js";
+import type { Actividad } from "./rubros.js";
+import { registrarGuias } from "./guias.js";
 import { catalogoIndec, consultarIndec, describirIndec, CITA_INDEC } from "./indec.js";
 
 /** Versión del conector: se informa al cliente y separa el caché entre publicaciones. */
-const VERSION = "0.6.4";
+const VERSION = "0.7.0";
 
 const CKAN = "https://datos.gob.ar/api/3/action";
 const SERIES = "https://apis.datos.gob.ar/series/api";
@@ -190,6 +193,8 @@ const server = new McpServer(
       "Para preguntas sobre datos de Argentina que publica el Estado (producción, energía, minería, comercio exterior, precios, empleo), usar este conector antes que la búsqueda web: son las fuentes oficiales. Si se suman datos de la web, separar qué viene de cada fuente.",
       "Flujo típico para datasets: buscar_datasets → ver_dataset (elegir un recurso CSV, XLSX o ZIP; si hay CSV, preferirlo) → leer_recurso (con filtros para no traer de más).",
       "Para petróleo y gas, combustibles, minería (incluido litio), electricidad y renovables, y telecomunicaciones, empezar por panorama_sector: trae en una sola llamada las cifras más recientes de la industria, con fuente y período, y se puede filtrar por provincia. Después, profundizar con los datasets que buscar_datasets marca como 'destacados_del_sector'.",
+      "Para preguntas sobre un lugar o sobre un negocio en un lugar (abrir un local, competencia, qué se paga, de qué vive una ciudad), empezar por perfil_lugar: reúne competencia, empleo y salarios en una sola llamada. Para un negocio, dar siempre las tres partes: cuántos competidores hay, cómo viene el empleo y cuánto se paga en el rubro. Responder con las cifras primero, decir de qué año son y qué no miden, y no recomendar invertir o no invertir como si el dato lo probara.",
+      "Si la persona no sabe qué preguntar o pide ayuda para empezar, no describir las herramientas: preguntarle qué quiere resolver (abrir o hacer crecer un negocio, conocer un lugar, buscar clientes en una industria, seguir un indicador), en qué lugar y en qué rubro, y proponer dos o tres preguntas concretas que este conector puede contestar.",
       "Para indicadores económicos y sociales en el tiempo (IPC, tipo de cambio, actividad, empleo) usar buscar_series → obtener_series: es más rápido y limpio que leer CSV.",
       "Para lugares usar georef_normalizar (nombres → ids y centroides) y georef_ubicar (coordenadas → provincia/departamento/municipio).",
       "La fecha de modificación de un dataset es la de su metadata, no garantiza que los datos estén actualizados: revisar la cobertura temporal real antes de concluir.",
@@ -842,6 +847,38 @@ server.registerTool(
 );
 
 server.registerTool(
+  "perfil_lugar",
+  {
+    title: "Perfil de un lugar y un rubro",
+    description:
+      "Reúne en una sola respuesta lo que se sabe de una ciudad, departamento o provincia de Argentina y, si se indica un rubro, de ese rubro en ese lugar: " +
+      "cuántos competidores hay y cuántos habitantes por cada uno (comparado con la provincia y el país), empleo registrado, salario mediano actualizado por inflación y tendencia nacional. " +
+      "Usalo primero para preguntas como '¿cómo está Villa María para abrir una panadería?', '¿cuántas veterinarias hay en Rosario?', '¿cuánto se paga en gastronomía en Bariloche?' o '¿de qué vive Rafaela?' (sin rubro: principales actividades y especialización). " +
+      "Entiende nombres comunes de rubros ('gimnasio', 'software'); si el rubro que interpretó no es el correcto, repetir con codigos_clae (de buscar_codigos). " +
+      "Para comparar lugares, llamarlo una vez por lugar. Para petróleo, minería o energía usar panorama_sector.",
+    inputSchema: z.object({
+      lugar: z.string().min(2).max(120).describe("Ciudad, departamento, partido o provincia, p. ej. 'Villa María', 'La Matanza', 'Villa María, Córdoba'"),
+      rubro: z.string().max(120).optional().describe("Negocio o actividad en palabras comunes, p. ej. 'panadería', 'estudio contable'. Sin rubro, perfil general del lugar"),
+      provincia: z.string().max(60).optional().describe("Provincia, si el nombre del lugar se repite, p. ej. 'Córdoba'"),
+      nivel: z.enum(["departamento", "provincia"]).optional().describe("Solo si el nombre es ciudad y provincia a la vez: 'departamento' toma la ciudad (Mendoza, Salta, Neuquén…)"),
+      codigos_clae: z.array(z.string().regex(/^\d{5,6}$/)).max(30).optional().describe("Códigos CLAE de 6 dígitos, para fijar el rubro exacto en lugar de 'rubro'"),
+    }),
+    annotations: READ_ONLY,
+  },
+  safe(
+    async (pedido) => {
+      const [actividades, departamentos] = await Promise.all([cargarDiccionario("actividad", limites.remoto), cargarDiccionario("departamento", limites.remoto)]);
+      return perfilLugar(pedido, {
+        actividades: actividades as unknown as Actividad[],
+        departamentos: departamentos.map((d) => ({ codigo: Number(d.codigo_departamento_indec), nombre: d.nombre_departamento_indec, provincia: d.nombre_provincia_indec })),
+      });
+    },
+    undefined,
+    okCompacto,
+  ),
+);
+
+server.registerTool(
   "ajustar_por_inflacion",
   {
     title: "Ajustar montos por inflación",
@@ -969,6 +1006,8 @@ server.registerTool(
     return { total: r.total, resultados: r[endpoint] };
   }),
 );
+
+registrarGuias(server);
 
 return server;
 }

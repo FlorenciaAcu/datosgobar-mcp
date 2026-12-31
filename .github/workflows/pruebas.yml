@@ -23,6 +23,8 @@ jobs:
       - run: npm run build
       - name: Armar el Worker sin publicarlo
         run: npx wrangler deploy --dry-run --outdir .wrangler/dry-run
+      - name: Prueba de perfil_lugar y las preguntas guiadas
+        run: npm run test:lugares
       - name: Prueba de la versión local (stdio)
         run: npm test
         env:
