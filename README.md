@@ -130,6 +130,8 @@ Para publicarla: `npm run deploy`. Antes de publicar compila y corre la prueba l
 
 **Datos para el tablero de industrias.** `GET https://datos.florenciaux.com/api/panorama?sector=petroleo_gas&provincia=Neuquén` entrega en JSON esos mismos panoramas ya calculados, con la serie de evolución de cada indicador que la tiene (24 meses, 8 trimestres o 10 años). Se puede leer desde cualquier sitio, se guarda una hora en caché y tiene el mismo límite de pedidos por IP que el conector. Nunca calcula en vivo: si el último cálculo tiene más de 3 días lo entrega igual, con `desactualizado: true`, para que quien lo muestre avise. El asistente no recibe la serie en `panorama_sector`, para no alargar la respuesta.
 
+`GET https://datos.florenciaux.com/api/copia?dataset=precios-en-surtidor` entrega la copia diaria completa de un archivo de Energía, sin modificarla, para los listados de empresas del tablero. Solo tres datasets: `precios-en-surtidor`, `generacion-electrica-centrales-de-generacion` y `centrales-energia-renovables` (`COPIAS_PUBLICAS`). Los encabezados `X-Copia-Descargada` y `X-Copia-Verificada` dicen cuándo se bajó ese contenido y cuándo se comparó por última vez con el original.
+
 Cuando un archivo no se puede leer desde la nube ni tiene copia, `leer_recurso` lo explica y sugiere la versión local. Vercel también se probó: desde Washington y San Pablo los servidores del Estado tampoco responden; la columna queda como registro.
 
 ## Decisiones de diseño
